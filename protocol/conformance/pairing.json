@@ -1,0 +1,36 @@
+{
+ "valid": [
+  {
+   "uri": "dencam://pair?v=1&h=192.168.1.20%2Cfe80%3A%3A1&p=47800&fp=abababababababababababababababababababababababababababababababab&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac",
+   "hosts": [
+    "192.168.1.20",
+    "fe80::1"
+   ],
+   "port": 47800,
+   "fingerprint": "abababababababababababababababababababababababababababababababab",
+   "token": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+   "name": "Booth Mac"
+  }
+ ],
+ "invalid": [
+  "https://example.com",
+  "dencam://other?v=1",
+  "dencam://pair?v=2&h=192.168.1.20%2Cfe80%3A%3A1&p=47800&fp=abababababababababababababababababababababababababababababababab&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac",
+  "dencam://pair?v=1&h=192.168.1.20%2Cfe80%3A%3A1&p=0&fp=abababababababababababababababababababababababababababababababab&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac",
+  "dencam://pair?v=1&h=192.168.1.20%2Cfe80%3A%3A1&p=70000&fp=abababababababababababababababababababababababababababababababab&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac",
+  "dencam://pair?v=1&h=192.168.1.20%2Cfe80%3A%3A1&p=47800&fp=abababababababababababababababababababababababababababababababa&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac",
+  "dencam://pair?v=1&h=192.168.1.20%2Cfe80%3A%3A1&p=47800&fp=abababababababababababababababababababababababababababababababab&t=zz&n=Booth%20Mac",
+  "dencam://pair?v=1&h=&p=47800&fp=abababababababababababababababababababababababababababababababab&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac",
+  "dencam://pair?v=1&h=a%2Fb%2Cfe80%3A%3A1&p=47800&fp=abababababababababababababababababababababababababababababababab&t=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f&n=Booth%20Mac"
+ ],
+ "codes": [
+  {
+   "input": "abcd-2345",
+   "output": "ABCD2345"
+  },
+  {
+   "input": " ab cd23 45",
+   "output": "ABCD2345"
+  }
+ ]
+}

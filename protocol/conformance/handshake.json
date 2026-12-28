@@ -1,0 +1,10 @@
+{
+ "fingerprint": "abababababababababababababababababababababababababababababababab",
+ "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+ "channel": "control",
+ "deviceId": "c4d91143230d33078090ed89c2071eb8",
+ "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERxw+dYxJBChbun5TEY7Q9SSt6wdX0lvS+Oew1236cUzdUg96yoqLkXrMN/Ud6PDJu+OthYOC5wLcJaEtCfeoWA==",
+ "payload": "dencam-v1\ncontrol\nc4d91143230d33078090ed89c2071eb8\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\nabababababababababababababababababababababababababababababababab",
+ "signature": "MEUCIQDJXoLRL8RuZQK6Ksy/rgoCdzwqX6R3rbB7QxuDa9+higIgbkPx0oDOWRLEv+INOhOKgtRqD6JCrPESrZld5g0e56I=",
+ "wrongChannel": "transfer"
+}

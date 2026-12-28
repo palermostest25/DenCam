@@ -1,0 +1,85 @@
+{
+ "states": [
+  "NOT_ARMED",
+  "PREVIEW",
+  "PREFLIGHT_BLOCKED",
+  "READY",
+  "START_PENDING",
+  "RECORDING",
+  "STOP_PENDING",
+  "FINALISING",
+  "COMPLETE",
+  "INTERRUPTED",
+  "ERROR"
+ ],
+ "transitions": {
+  "NOT_ARMED": [
+   "PREVIEW",
+   "PREFLIGHT_BLOCKED",
+   "ERROR"
+  ],
+  "PREVIEW": [
+   "NOT_ARMED",
+   "PREFLIGHT_BLOCKED",
+   "READY",
+   "START_PENDING",
+   "ERROR"
+  ],
+  "PREFLIGHT_BLOCKED": [
+   "NOT_ARMED",
+   "PREVIEW",
+   "READY",
+   "ERROR"
+  ],
+  "READY": [
+   "NOT_ARMED",
+   "PREVIEW",
+   "PREFLIGHT_BLOCKED",
+   "START_PENDING",
+   "ERROR"
+  ],
+  "START_PENDING": [
+   "RECORDING",
+   "STOP_PENDING",
+   "INTERRUPTED",
+   "ERROR"
+  ],
+  "RECORDING": [
+   "STOP_PENDING",
+   "INTERRUPTED",
+   "ERROR"
+  ],
+  "STOP_PENDING": [
+   "FINALISING",
+   "INTERRUPTED",
+   "ERROR"
+  ],
+  "FINALISING": [
+   "COMPLETE",
+   "INTERRUPTED",
+   "ERROR"
+  ],
+  "COMPLETE": [
+   "NOT_ARMED",
+   "PREVIEW",
+   "PREFLIGHT_BLOCKED",
+   "READY",
+   "START_PENDING",
+   "ERROR"
+  ],
+  "INTERRUPTED": [
+   "NOT_ARMED",
+   "PREVIEW",
+   "PREFLIGHT_BLOCKED",
+   "READY",
+   "START_PENDING",
+   "ERROR"
+  ],
+  "ERROR": [
+   "NOT_ARMED",
+   "PREVIEW",
+   "PREFLIGHT_BLOCKED",
+   "READY"
+  ]
+ }
+}

@@ -1,0 +1,30 @@
+.DS_Store
+__pycache__/
+.pytest_cache/
+.venv/
+sim-data/
+# Android
+.gradle/
+build/
+local.properties
+*.jks
+*.keystore
+keystore.properties
+# Apple
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+*.xcarchive
+*.ipa
+*.dmg
+*.p12
+*.p8
+*.mobileprovision
+# Windows
+bin/
+obj/
+.vs/
+*.user
+*.pfx
+artifacts/

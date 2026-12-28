@@ -1,0 +1,46 @@
+[
+ {
+  "input": "Perth DJ Hub",
+  "output": "Perth-DJ-Hub"
+ },
+ {
+  "input": "../../etc/passwd",
+  "output": "etc-passwd"
+ },
+ {
+  "input": "..",
+  "output": "untitled"
+ },
+ {
+  "input": "",
+  "output": "untitled"
+ },
+ {
+  "input": "a/b\\c:d*e",
+  "output": "a-b-c-d-e"
+ },
+ {
+  "input": "  Decks!! (left)  ",
+  "output": "Decks-left"
+ },
+ {
+  "input": "Nothing Phone (2a)",
+  "output": "Nothing-Phone-2a"
+ },
+ {
+  "input": "naïve 🎧 cam",
+  "output": "na-ve-cam"
+ },
+ {
+  "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "input": "a_b-c--d",
+  "output": "a_b-c-d"
+ },
+ {
+  "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yz",
+  "output": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ }
+]

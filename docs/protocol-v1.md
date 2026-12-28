@@ -1,0 +1,136 @@
+# DenCam protocol v1
+
+Normative description of what travels between **DenCam Camera** (phone, TCP client) and **DenCam Studio**
+(desktop, TCP server). Machine-readable message shapes are in [`protocol/schemas`](../protocol/schemas),
+shared golden vectors in [`protocol/conformance`](../protocol/conformance). Every implementation runs those vectors in its unit tests.
+
+## 1. Transport
+
+- Studio listens on one TCP port (default **47800**, configurable). Phones always dial out; no phone ever listens.
+- TLS 1.2 minimum, 1.3 preferred. Studio presents a self-signed P-256 certificate generated on first launch.
+- The camera pins `SHA-256(certificate DER)`, called the **fingerprint** (64 lowercase hex). Normal CA validation is not used; the pin is mandatory. A mismatch closes the connection before any application byte is sent.
+- `studioId` is the first 32 hex characters of the fingerprint. Rotating the certificate therefore means re-pairing.
+
+### Framing
+
+```
+u32be headerLength | u32be bodyLength | header (UTF-8 JSON object) | body (raw bytes)
+```
+
+| Limit | Before WELCOME | After WELCOME |
+| --- | --- | --- |
+| header | 16 KiB | 1 MiB |
+| body | 0 | 8 MiB |
+
+`headerLength` of 0 or a limit violation closes the connection. Every header has a string `type`. Unknown types and unknown fields are ignored (forward compatibility).
+
+### Channels
+
+One TLS connection per channel, so a slow file copy cannot block control traffic:
+
+- `control`: exactly one per camera; a new authenticated one replaces the old one.
+- `preview`: JPEG frames, at most one unacknowledged frame in flight.
+- `transfer`: one connection per clip being uploaded.
+
+> The transfer channel carries framed chunks over TLS rather than HTTPS requests. It gives the same resumability with one identity, one port and one parser.
+
+## 2. Discovery
+
+DNS-SD service `_dencam._tcp`. Instance name = Studio display name. TXT: `v=1`, `id=<first 16 hex of studioId>`. Discovery is a hint only; identity always comes from the pinned certificate. Manual `host:port` is always available.
+
+## 3. Handshake
+
+1. Studio → `CHALLENGE {protocol:{major,minor}, studioId, studioName, nonce}`; `nonce` = 32 random bytes, base64.
+2. Camera → `HELLO {protocol, channel, deviceId, publicKey, signature, name, platform, model, osVersion, appVersion, simulated?, pairing?}`
+   - `publicKey` = base64 SubjectPublicKeyInfo DER of the phone's P-256 key.
+   - `deviceId` = first 32 hex of `SHA-256(SPKI DER)`; Studio recomputes it.
+   - `signature` = base64 DER ECDSA-SHA256 over the UTF-8 string
+     `dencam-v1\n<channel>\n<deviceId>\n<nonce>\n<fingerprint>` (no trailing newline).
+   - `pairing` = `{"token": "..."}` or `{"code": "..."}`, only for enrolment, only on `control`.
+3. Studio → `WELCOME {studioId, studioName, paired, heartbeatMs}` or `ERROR {code, message}` and close.
+
+The nonce makes a captured HELLO useless later; the fingerprint inside the signature makes it useless against another Studio.
+Error codes: `PROTOCOL_VERSION`, `BAD_SIGNATURE`, `NOT_PAIRED`, `PAIRING_REJECTED`, `REVOKED`, `BAD_REQUEST`.
+
+A major version mismatch is refused with a readable message. Minor versions only add fields or actions.
+
+## 4. Pairing
+
+Studio creates an offer: a 128-bit token (32 hex) and an 8-character code, valid for 5 minutes, single use, discarded after 5 wrong attempts.
+
+- **QR / link**: `dencam://pair?v=1&h=<host[,host...]>&p=<port>&fp=<fingerprint>&t=<token>&n=<percent-encoded name>`. Hosts are IPv4 or IPv6 literals or hostnames (1–8). The phone shows the Studio name and asks for approval.
+- **Manual**: the user types host, port and code. The phone connects, reads the presented certificate **without sending the code**, and displays the short fingerprint (first 16 hex, grouped by 4, upper case). Studio shows the same value. Only after the user confirms the match does the phone reconnect with that fingerprint pinned and send the code.
+
+Code alphabet: `23456789ABCDEFGHJKMNPQRSTVWXYZ`. Input is upper-cased and stripped of spaces and dashes.
+
+A phone has one enrolled Studio at a time. Replacing it needs local approval and is refused while recording.
+
+## 5. Control channel
+
+### Camera → Studio
+`CAPABILITIES`, `STATE`, `HEALTH` and one `MANIFEST` per retained session follow WELCOME, then:
+
+- `STATE` on every change and at least once per second while recording (2 s otherwise). `seq` strictly increases per connection; older values are dropped.
+- `HEALTH` every 2 s.
+- `PONG {id, monoMs}` immediately on `PING {id}`.
+- `ACK {commandId, accepted, code?, message?}`, then exactly one `RESULT {commandId, ok, code?, message?, data?}` for accepted commands.
+- `EVENT {severity, code, message, monoMs}` for things the operator should know.
+
+All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown readings are `null`, never guessed.
+
+### Recording state
+
+`NOT_ARMED`, `PREVIEW`, `PREFLIGHT_BLOCKED`, `READY`, `START_PENDING`, `RECORDING`, `STOP_PENDING`, `FINALISING`, `COMPLETE`, `INTERRUPTED`, `ERROR`. `OFFLINE` exists only in Studio and always travels with the last known state and its age.
+
+`RECORDING` may be reported only after the container writer accepted the first video sample. `COMPLETE` may be reported only after the last segment is finalised, hashed and journaled. Allowed transitions are in `conformance/state-machine.json`.
+
+### Commands (Studio → camera)
+
+`COMMAND {id, action, sessionId?, args, expiresAtMonoMs?}`. `id` is a UUID and an idempotency key: a repeated `id` returns the stored ACK/RESULT and has no other effect. Expired commands get `EXPIRED`.
+
+| Action | args | Notes |
+| --- | --- | --- |
+| `ARM` / `DISARM` | | `ARM` fails with `LOCAL_CONSENT_REQUIRED` unless the app is visible and the owner enabled remote arming |
+| `PREPARE` | `plannedMinutes` | RESULT data: `{ready, issues:[{code,severity,message}]}` |
+| `SET_FORMAT` | `width,height,fps,codec,bitrate,audio` | only values from CAPABILITIES; never while recording |
+| `SET_CAMERA` | `lensId?`, `zoom?` | lens change refused while recording |
+| `SET_EXPOSURE` | `mode: auto\|locked`, `ev?` | |
+| `SET_FOCUS` | `mode: auto\|locked\|point`, `x?`,`y?` | 0–1 in displayed upright preview coordinates |
+| `SET_WHITE_BALANCE` | `mode` | from CAPABILITIES |
+| `SET_ORIENTATION` | `degrees` 0/90/180/270 | extra clockwise rotation; refused while recording |
+| `SET_NAME` | `name` | |
+| `START_AT` | `sessionName`, `startAtMonoMs` | device clock deadline; past deadlines start now and are reported as late |
+| `STOP` | | must name the active session |
+| `PREVIEW_MODE` | `mode: off\|grid\|focus` | |
+| `LIST_CLIPS` | | re-sends manifests |
+| `TRANSFER` / `CANCEL_TRANSFER` | `clipId` | phone dials a `transfer` channel |
+| `DELETE_VERIFIED` | `clipIds` | phone deletes only clips it holds a VERIFIED receipt for |
+| `DIAGNOSTICS` | | RESULT data: recent redacted log lines |
+
+Session rules: `START_AT` for the session already recording is accepted without effect; for another session → `SESSION_ACTIVE`; for one that already ended → `SESSION_CLOSED`. `STOP` for a different session → `WRONG_SESSION`; for one already finished → accepted, no effect. A session belongs to the Studio that started it.
+
+**Loss of the control channel never stops a recording.**
+
+### Liveness and clocks
+
+Studio pings about every 1.5 s. No traffic for 5 s = stale, 12 s = offline. A phone that hears nothing for 15 s reconnects with exponential backoff (0.5 s to 15 s, ±20 % jitter). Studio estimates `offset = phoneMono − studioMono` from the lowest-RTT sample of the last 16 pings; uncertainty is RTT/2. This is best-effort software sync, not genlock.
+
+## 6. Clips
+
+`MANIFEST` lists the finalised clips of one session: `clipId` (UUID), `seq`, `file` (`^[0-9]{6}\.mp4$`), `bytes`, `sha256`, timing, format. Finalised entries never change. Damaged tails are listed under `corrupt`, never as clips. `gapBeforeUs` is the measured distance between the expected and actual first frame of a segment.
+
+## 7. Transfer channel
+
+```
+camera → UPLOAD_BEGIN  {sessionId, clipId, bytes, sha256}
+studio → UPLOAD_STATUS {clipId, offset}            contiguous bytes already durable and re-validated
+camera → CHUNK         {clipId, offset, sha256} + body (≤ 4 MiB)
+studio → CHUNK_ACK     {clipId, offset}            next expected offset, sent after flush to disk
+camera → UPLOAD_END    {clipId}
+studio → VERIFIED      {clipId, sha256}            only after whole-file hash, container check and atomic rename
+studio → UPLOAD_ERROR  {clipId, code, message, retryable}
+```
+
+Studio accepts an upload only when that camera's manifest contains the clip with the same size and hash **and** Studio requested it. Chunks must arrive at the expected offset; anything else is `BAD_OFFSET`. A failed chunk hash is `CHUNK_HASH` and leaves the durable offset untouched. The file is written as `<name>.part` beside a `<name>.part.json` checkpoint holding per-chunk hashes; after a crash the staged chunks are re-hashed and truncated at the first mismatch. Existing finished files are never overwritten.
+
+File names are built by Studio from IDs and sanitised labels: characters outside `[A-Za-z0-9_-]` become `-`, runs collapse, ends are trimmed, 48 characters maximum, empty becomes `untitled`.

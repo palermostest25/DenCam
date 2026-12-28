@@ -1,0 +1,1423 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/palermostest25/DenCam/protocol/v1",
+ "title": "DenCam protocol v1 frame header",
+ "oneOf": [
+  {
+   "$ref": "#/$defs/CHALLENGE"
+  },
+  {
+   "$ref": "#/$defs/HELLO"
+  },
+  {
+   "$ref": "#/$defs/WELCOME"
+  },
+  {
+   "$ref": "#/$defs/ERROR"
+  },
+  {
+   "$ref": "#/$defs/CAPABILITIES"
+  },
+  {
+   "$ref": "#/$defs/STATE"
+  },
+  {
+   "$ref": "#/$defs/HEALTH"
+  },
+  {
+   "$ref": "#/$defs/MANIFEST"
+  },
+  {
+   "$ref": "#/$defs/PING"
+  },
+  {
+   "$ref": "#/$defs/PONG"
+  },
+  {
+   "$ref": "#/$defs/COMMAND"
+  },
+  {
+   "$ref": "#/$defs/ACK"
+  },
+  {
+   "$ref": "#/$defs/RESULT"
+  },
+  {
+   "$ref": "#/$defs/EVENT"
+  },
+  {
+   "$ref": "#/$defs/PREVIEW"
+  },
+  {
+   "$ref": "#/$defs/PREVIEW_ACK"
+  },
+  {
+   "$ref": "#/$defs/UPLOAD_BEGIN"
+  },
+  {
+   "$ref": "#/$defs/UPLOAD_STATUS"
+  },
+  {
+   "$ref": "#/$defs/CHUNK"
+  },
+  {
+   "$ref": "#/$defs/CHUNK_ACK"
+  },
+  {
+   "$ref": "#/$defs/UPLOAD_END"
+  },
+  {
+   "$ref": "#/$defs/VERIFIED"
+  },
+  {
+   "$ref": "#/$defs/UPLOAD_ERROR"
+  }
+ ],
+ "$defs": {
+  "CHALLENGE": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "CHALLENGE"
+    },
+    "protocol": {
+     "type": "object",
+     "properties": {
+      "major": {
+       "type": "integer"
+      },
+      "minor": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "major",
+      "minor"
+     ]
+    },
+    "studioId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{32}$"
+    },
+    "studioName": {
+     "type": "string"
+    },
+    "nonce": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "protocol",
+    "studioId",
+    "studioName",
+    "nonce"
+   ]
+  },
+  "HELLO": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "HELLO"
+    },
+    "protocol": {
+     "type": "object",
+     "properties": {
+      "major": {
+       "type": "integer"
+      },
+      "minor": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "major",
+      "minor"
+     ]
+    },
+    "channel": {
+     "enum": [
+      "control",
+      "preview",
+      "transfer"
+     ]
+    },
+    "deviceId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{32}$"
+    },
+    "publicKey": {
+     "type": "string"
+    },
+    "signature": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "platform": {
+     "enum": [
+      "android",
+      "ios",
+      "simulator"
+     ]
+    },
+    "model": {
+     "type": "string"
+    },
+    "osVersion": {
+     "type": "string"
+    },
+    "appVersion": {
+     "type": "string"
+    },
+    "simulated": {
+     "type": "boolean"
+    },
+    "pairing": {
+     "type": "object",
+     "properties": {
+      "token": {
+       "type": "string"
+      },
+      "code": {
+       "type": "string"
+      }
+     },
+     "required": []
+    }
+   },
+   "required": [
+    "type",
+    "protocol",
+    "channel",
+    "deviceId",
+    "publicKey",
+    "signature",
+    "name",
+    "platform",
+    "model",
+    "osVersion",
+    "appVersion"
+   ]
+  },
+  "WELCOME": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "WELCOME"
+    },
+    "studioId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{32}$"
+    },
+    "studioName": {
+     "type": "string"
+    },
+    "paired": {
+     "type": "boolean"
+    },
+    "heartbeatMs": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "studioId",
+    "studioName",
+    "paired",
+    "heartbeatMs"
+   ]
+  },
+  "ERROR": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "ERROR"
+    },
+    "code": {
+     "type": "string"
+    },
+    "message": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "code",
+    "message"
+   ]
+  },
+  "CAPABILITIES": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "CAPABILITIES"
+    },
+    "lenses": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "facing": {
+        "enum": [
+         "back",
+         "front",
+         "external"
+        ]
+       },
+       "minZoom": {
+        "type": "number"
+       },
+       "maxZoom": {
+        "type": "number"
+       },
+       "formats": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "width": {
+           "type": "integer"
+          },
+          "height": {
+           "type": "integer"
+          },
+          "fps": {
+           "type": "array",
+           "items": {
+            "type": "integer"
+           }
+          },
+          "codecs": {
+           "type": "array",
+           "items": {
+            "enum": [
+             "h264",
+             "hevc"
+            ]
+           }
+          }
+         },
+         "required": [
+          "width",
+          "height",
+          "fps",
+          "codecs"
+         ]
+        }
+       }
+      },
+      "required": [
+       "id",
+       "name",
+       "facing",
+       "minZoom",
+       "maxZoom",
+       "formats"
+      ]
+     }
+    },
+    "controls": {
+     "type": "object",
+     "properties": {
+      "focusPoint": {
+       "type": "boolean"
+      },
+      "focusLock": {
+       "type": "boolean"
+      },
+      "exposureLock": {
+       "type": "boolean"
+      },
+      "evMin": {
+       "type": "number"
+      },
+      "evMax": {
+       "type": "number"
+      },
+      "whiteBalance": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "focusPoint",
+      "focusLock",
+      "exposureLock",
+      "evMin",
+      "evMax",
+      "whiteBalance"
+     ]
+    },
+    "microphone": {
+     "type": "boolean"
+    },
+    "limitations": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "type",
+    "lenses",
+    "controls",
+    "microphone"
+   ]
+  },
+  "STATE": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "STATE"
+    },
+    "seq": {
+     "type": "integer"
+    },
+    "monoMs": {
+     "type": "integer"
+    },
+    "state": {
+     "enum": [
+      "NOT_ARMED",
+      "PREVIEW",
+      "PREFLIGHT_BLOCKED",
+      "READY",
+      "START_PENDING",
+      "RECORDING",
+      "STOP_PENDING",
+      "FINALISING",
+      "COMPLETE",
+      "INTERRUPTED",
+      "ERROR"
+     ]
+    },
+    "armed": {
+     "type": "boolean"
+    },
+    "visible": {
+     "type": "boolean"
+    },
+    "sessionId": {
+     "anyOf": [
+      {
+       "type": "string",
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "sessionName": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "format": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "width": {
+         "type": "integer"
+        },
+        "height": {
+         "type": "integer"
+        },
+        "fps": {
+         "type": "integer"
+        },
+        "codec": {
+         "enum": [
+          "h264",
+          "hevc"
+         ]
+        },
+        "bitrate": {
+         "type": "integer"
+        },
+        "audio": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "width",
+        "height",
+        "fps",
+        "codec",
+        "bitrate"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "recording": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "firstSampleMonoMs": {
+         "anyOf": [
+          {
+           "type": "integer"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "requestedStartMonoMs": {
+         "anyOf": [
+          {
+           "type": "integer"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "elapsedMs": {
+         "type": "integer"
+        },
+        "samples": {
+         "type": "integer"
+        },
+        "dropped": {
+         "type": "integer"
+        },
+        "lastSampleAgeMs": {
+         "anyOf": [
+          {
+           "type": "integer"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "segments": {
+         "type": "integer"
+        },
+        "bytes": {
+         "type": "integer"
+        }
+       },
+       "required": [
+        "firstSampleMonoMs",
+        "requestedStartMonoMs",
+        "elapsedMs",
+        "samples",
+        "dropped",
+        "lastSampleAgeMs",
+        "segments",
+        "bytes"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "preview": {
+     "type": "object",
+     "properties": {
+      "mode": {
+       "enum": [
+        "off",
+        "grid",
+        "focus"
+       ]
+      },
+      "lastFrameAgeMs": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "mode",
+      "lastFrameAgeMs"
+     ]
+    },
+    "transfers": {
+     "type": "object",
+     "properties": {
+      "active": {
+       "type": "integer"
+      },
+      "unverifiedClips": {
+       "type": "integer"
+      },
+      "unverifiedBytes": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "active",
+      "unverifiedClips",
+      "unverifiedBytes"
+     ]
+    },
+    "flags": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "error": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "code": {
+         "type": "string"
+        },
+        "message": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "code",
+        "message"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "lensId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "zoom": {
+     "type": "number"
+    },
+    "rotation": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "seq",
+    "monoMs",
+    "state",
+    "armed",
+    "visible",
+    "sessionId",
+    "sessionName",
+    "format",
+    "recording",
+    "preview",
+    "transfers",
+    "flags",
+    "error"
+   ]
+  },
+  "HEALTH": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "HEALTH"
+    },
+    "monoMs": {
+     "type": "integer"
+    },
+    "battery": {
+     "type": "object",
+     "properties": {
+      "percent": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "charging": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "percent",
+      "charging"
+     ]
+    },
+    "storage": {
+     "type": "object",
+     "properties": {
+      "freeBytes": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "totalBytes": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "reserveBytes": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "freeBytes",
+      "totalBytes",
+      "reserveBytes"
+     ]
+    },
+    "thermal": {
+     "enum": [
+      "nominal",
+      "fair",
+      "serious",
+      "critical",
+      "unknown"
+     ]
+    },
+    "writeBytesPerSec": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "estimatedMinutesRemaining": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "visible": {
+     "type": "boolean"
+    },
+    "permissions": {
+     "type": "object",
+     "properties": {
+      "camera": {
+       "type": "boolean"
+      },
+      "microphone": {
+       "type": "boolean"
+      },
+      "notifications": {
+       "type": "boolean"
+      },
+      "localNetwork": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "camera",
+      "microphone"
+     ]
+    },
+    "network": {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "type": "string"
+      },
+      "rssi": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "kind",
+      "rssi"
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "monoMs",
+    "battery",
+    "storage",
+    "thermal",
+    "writeBytesPerSec",
+    "estimatedMinutesRemaining",
+    "visible",
+    "permissions"
+   ]
+  },
+  "MANIFEST": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "MANIFEST"
+    },
+    "sessionId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "sessionName": {
+     "type": "string"
+    },
+    "studioId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{32}$"
+    },
+    "state": {
+     "enum": [
+      "NOT_ARMED",
+      "PREVIEW",
+      "PREFLIGHT_BLOCKED",
+      "READY",
+      "START_PENDING",
+      "RECORDING",
+      "STOP_PENDING",
+      "FINALISING",
+      "COMPLETE",
+      "INTERRUPTED",
+      "ERROR"
+     ]
+    },
+    "startedUtcMs": {
+     "type": "integer"
+    },
+    "firstSampleMonoMs": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "requestedStartMonoMs": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "clips": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "clipId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+       },
+       "seq": {
+        "type": "integer"
+       },
+       "file": {
+        "type": "string",
+        "pattern": "^[0-9]{6}\\.mp4$"
+       },
+       "bytes": {
+        "type": "integer"
+       },
+       "sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       },
+       "startPtsUs": {
+        "type": "integer"
+       },
+       "startMonoMs": {
+        "type": "integer"
+       },
+       "durationMs": {
+        "type": "integer"
+       },
+       "width": {
+        "type": "integer"
+       },
+       "height": {
+        "type": "integer"
+       },
+       "fps": {
+        "type": "integer"
+       },
+       "codec": {
+        "enum": [
+         "h264",
+         "hevc"
+        ]
+       },
+       "rotation": {
+        "type": "integer"
+       },
+       "frames": {
+        "type": "integer"
+       },
+       "gapBeforeUs": {
+        "type": "integer"
+       },
+       "audioCodec": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "recovered": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "clipId",
+       "seq",
+       "file",
+       "bytes",
+       "sha256",
+       "startPtsUs",
+       "startMonoMs",
+       "durationMs",
+       "width",
+       "height",
+       "fps",
+       "codec",
+       "rotation",
+       "frames",
+       "gapBeforeUs"
+      ]
+     }
+    },
+    "corrupt": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "bytes": {
+        "type": "integer"
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "file",
+       "bytes",
+       "reason"
+      ]
+     }
+    }
+   },
+   "required": [
+    "type",
+    "sessionId",
+    "sessionName",
+    "studioId",
+    "state",
+    "startedUtcMs",
+    "firstSampleMonoMs",
+    "requestedStartMonoMs",
+    "clips",
+    "corrupt"
+   ]
+  },
+  "PING": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "PING"
+    },
+    "id": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "id"
+   ]
+  },
+  "PONG": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "PONG"
+    },
+    "id": {
+     "type": "integer"
+    },
+    "monoMs": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "monoMs"
+   ]
+  },
+  "COMMAND": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "COMMAND"
+    },
+    "id": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "action": {
+     "enum": [
+      "ARM",
+      "DISARM",
+      "PREPARE",
+      "SET_FORMAT",
+      "SET_CAMERA",
+      "SET_EXPOSURE",
+      "SET_FOCUS",
+      "SET_WHITE_BALANCE",
+      "SET_ORIENTATION",
+      "SET_NAME",
+      "START_AT",
+      "STOP",
+      "PREVIEW_MODE",
+      "LIST_CLIPS",
+      "TRANSFER",
+      "CANCEL_TRANSFER",
+      "DELETE_VERIFIED",
+      "DIAGNOSTICS"
+     ]
+    },
+    "args": {
+     "type": "object"
+    },
+    "sessionId": {
+     "anyOf": [
+      {
+       "type": "string",
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "expiresAtMonoMs": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "action",
+    "args"
+   ]
+  },
+  "ACK": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "ACK"
+    },
+    "commandId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "accepted": {
+     "type": "boolean"
+    },
+    "code": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "commandId",
+    "accepted"
+   ]
+  },
+  "RESULT": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "RESULT"
+    },
+    "commandId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "ok": {
+     "type": "boolean"
+    },
+    "code": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "message": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "data": {
+     "anyOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "commandId",
+    "ok"
+   ]
+  },
+  "EVENT": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "EVENT"
+    },
+    "severity": {
+     "enum": [
+      "info",
+      "warning",
+      "critical"
+     ]
+    },
+    "code": {
+     "type": "string"
+    },
+    "message": {
+     "type": "string"
+    },
+    "monoMs": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "severity",
+    "code",
+    "message",
+    "monoMs"
+   ]
+  },
+  "PREVIEW": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "PREVIEW"
+    },
+    "seq": {
+     "type": "integer"
+    },
+    "monoMs": {
+     "type": "integer"
+    },
+    "width": {
+     "type": "integer"
+    },
+    "height": {
+     "type": "integer"
+    },
+    "rotation": {
+     "enum": [
+      0,
+      90,
+      180,
+      270
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "seq",
+    "monoMs",
+    "width",
+    "height",
+    "rotation"
+   ]
+  },
+  "PREVIEW_ACK": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "PREVIEW_ACK"
+    },
+    "seq": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "seq"
+   ]
+  },
+  "UPLOAD_BEGIN": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "UPLOAD_BEGIN"
+    },
+    "sessionId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "bytes": {
+     "type": "integer"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    }
+   },
+   "required": [
+    "type",
+    "sessionId",
+    "clipId",
+    "bytes",
+    "sha256"
+   ]
+  },
+  "UPLOAD_STATUS": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "UPLOAD_STATUS"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "offset": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "clipId",
+    "offset"
+   ]
+  },
+  "CHUNK": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "CHUNK"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "offset": {
+     "type": "integer"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    }
+   },
+   "required": [
+    "type",
+    "clipId",
+    "offset",
+    "sha256"
+   ]
+  },
+  "CHUNK_ACK": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "CHUNK_ACK"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "offset": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "type",
+    "clipId",
+    "offset"
+   ]
+  },
+  "UPLOAD_END": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "UPLOAD_END"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    }
+   },
+   "required": [
+    "type",
+    "clipId"
+   ]
+  },
+  "VERIFIED": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "VERIFIED"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    }
+   },
+   "required": [
+    "type",
+    "clipId",
+    "sha256"
+   ]
+  },
+  "UPLOAD_ERROR": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "UPLOAD_ERROR"
+    },
+    "clipId": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "code": {
+     "type": "string"
+    },
+    "message": {
+     "type": "string"
+    },
+    "retryable": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "type",
+    "clipId",
+    "code",
+    "message",
+    "retryable"
+   ]
+  }
+ }
+}
