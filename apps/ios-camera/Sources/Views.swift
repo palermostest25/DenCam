@@ -236,7 +236,7 @@ struct LivePicture: View {
                     .frame(width: turned ? g.size.height : g.size.width, height: turned ? g.size.width : g.size.height)
                     .rotationEffect(.degrees(Double(c.rotation))).position(x: g.size.width / 2, y: g.size.height / 2).accessibilityLabel("Live preview")
             } else { Note("Waiting for the camera").frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }.aspectRatio(turned ? 4 / 5 : 16 / 9, contentMode: .fit).background(.black).clipShape(RoundedRectangle(cornerRadius: 16))
+        }.aspectRatio(turned ? 5 / 4 : 16 / 9, contentMode: .fit).background(.black).clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }
 

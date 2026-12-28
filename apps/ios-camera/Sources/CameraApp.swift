@@ -50,10 +50,14 @@ let signedUntil: Date? = {
         open()
         // UIKit reports these at once and in order. A call banner or Control Center only makes the app inactive and leaves
         // the camera running; just the background takes it away.
-        for (name, shown) in [(UIApplication.didBecomeActiveNotification, true), (UIApplication.didEnterBackgroundNotification, false)] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { if shown { self?.camera?.setVisible(true) } else { self?.camera?.leftScreen() } }
-            }
+        on(UIApplication.didBecomeActiveNotification) { $0.setVisible(true) }
+        on(UIApplication.willResignActiveNotification) { $0.mayLeaveScreen() }
+        on(UIApplication.didEnterBackgroundNotification) { $0.leftScreen() }
+    }
+
+    private func on(_ name: Notification.Name, _ act: @escaping @MainActor (CameraController) -> Void) {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { if let c = self?.camera { act(c) } }
         }
     }
 

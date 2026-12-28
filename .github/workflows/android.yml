@@ -48,8 +48,8 @@ jobs:
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
       - run: ./gradlew --no-daemon assembleDebug
         working-directory: apps/android-camera
-      - name: Record, lose Studio, copy and recover on Android 15
+      - name: Record, lose Studio, copy, recover, pair by hand, stand mode and export on Android 15
         run: ./tools/android_emulator_test.sh
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: android-e2e, path: "/tmp/dencam-e2e/*.*", if-no-files-found: ignore }
+        with: { name: android-e2e, path: "/tmp/dencam-e2e/*.*\nui-test-android", if-no-files-found: ignore }

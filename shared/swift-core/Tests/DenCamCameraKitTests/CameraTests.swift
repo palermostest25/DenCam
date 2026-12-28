@@ -142,12 +142,18 @@ final class CameraTests: XCTestCase {
         let camera = rig.camera!, s = await rig.studio.record("Background", [camera])
         XCTAssertTrue(s.cameras[0].started)
         try await Task.sleep(for: .seconds(3))
+        rig.phone.mayLeaveScreen() // the file is closed early and the take goes on
+        try await rig.until("early file") { rig.phone.sessions[0].clips.contains { $0.durationMs < 1950 } }
+        XCTAssertEqual(rig.phone.state, .recording)
+        try await Task.sleep(for: .milliseconds(700))
         rig.phone.leftScreen()
         rig.source.close()
         try await rig.until("interrupted") { camera.recState == .interrupted }
         try await rig.until("alert") { rig.studio.alerts.active.contains { $0.key.hasSuffix("/state") && $0.severity == .critical } }
         XCTAssertTrue(rig.phone.sessions[0].corrupt.isEmpty)
-        XCTAssertGreaterThanOrEqual(rig.phone.sessions[0].clips.count, 1)
+        let clips = rig.phone.sessions[0].clips
+        XCTAssertGreaterThanOrEqual(clips.count, 3)
+        for (a, b) in zip(clips, clips.dropFirst()) { XCTAssertLessThan(abs(a.startPtsUs + a.durationMs * 1000 - b.startPtsUs), 2000, "no frame may be lost at the early cut") }
         rig.phone.setVisible(true)
         try await Task.sleep(for: .seconds(2))
         XCTAssertFalse(rig.phone.state.busy, "must not resume by itself")

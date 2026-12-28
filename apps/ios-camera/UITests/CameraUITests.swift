@@ -66,7 +66,10 @@ final class CameraUITests: XCTestCase {
         XCTAssert(copied.waitForExistence(timeout: 60))
         shot("9-recordings")
         tap(app.buttons["Save to Files"])
-        Thread.sleep(forTimeInterval: 12)
+        // The picker is drawn by another process, which can take a while on a loaded machine.
+        let picker = app.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move', 'Cancel'}")).firstMatch
+        let shown = picker.waitForExistence(timeout: 60)
         shot("10-export")
+        XCTAssert(shown, "The save window did not open: \(app.debugDescription)")
     }
 }

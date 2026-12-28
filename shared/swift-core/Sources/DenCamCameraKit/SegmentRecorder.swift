@@ -25,7 +25,7 @@ public final class SegmentRecorder: @unchecked Sendable {
     private let preparing = DispatchQueue(label: "dencam.prepare", qos: .userInitiated)
     private let closing = DispatchGroup()
     private var directory: URL!, rotation = 0, startAt = CMTime.invalid
-    private var running = false, stopping = false, failed = false
+    private var running = false, stopping = false, failed = false, splitNow = false
     private var part: Part?, next: Part?
     private var takeStart = CMTime.invalid
     private var heldAudio: [CMSampleBuffer] = []
@@ -73,13 +73,19 @@ public final class SegmentRecorder: @unchecked Sendable {
         guard running, !stopping else { return }
         stopping = true
         if let p = part {
-            flushAudio(until: p.last + frame)
+            flushAudio(until: p.last + frame, cut: true)
             close(p, end: p.last + frame)
         }
         part = nil
         discardNext()
         lock.lock(); current = nil; lock.unlock()
         closing.notify(queue: queue) { self.running = false; self.events(.finished) }
+    }
+
+    /// Closes the current file at the next frame and carries on in a new one. Nothing is lost if the next one never closes.
+    public func split() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if part != nil, !stopping { splitNow = true }
     }
 
     public func dropped(_ n: Int64 = 1) { if part != nil { share { $0.dropped += n } } }
@@ -90,7 +96,7 @@ public final class SegmentRecorder: @unchecked Sendable {
         guard running, !stopping, !failed else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
         guard pts >= startAt else { return }
-        if part == nil || pts - part!.first >= segment - CMTimeMultiplyByRatio(frame, multiplier: 1, divisor: 2) { roll(at: pts) }
+        if part == nil || splitNow || pts - part!.first >= segment - CMTimeMultiplyByRatio(frame, multiplier: 1, divisor: 2) { roll(at: pts) }
         guard let p = part else { return }
         guard p.writer.status == .writing else { return fail(p) }
         guard p.video.isReadyForMoreMediaData else { return share { $0.dropped += 1 } }
@@ -119,8 +125,9 @@ public final class SegmentRecorder: @unchecked Sendable {
             return
         }
         next = nil
+        splitNow = false
         if let p = part {
-            flushAudio(until: pts)
+            flushAudio(until: pts, cut: true)
             n.gapUs = Int64(((pts - p.last - frame).seconds * 1_000_000).rounded())
             close(p, end: pts)
         }
@@ -141,7 +148,7 @@ public final class SegmentRecorder: @unchecked Sendable {
     }
 
     /// Audio waits until video has passed it, then is cut exactly at segment boundaries.
-    private func flushAudio(until limit: CMTime) {
+    private func flushAudio(until limit: CMTime, cut: Bool = false) {
         guard let p = part, let input = p.audio else { return }
         while let s = heldAudio.first {
             let start = CMSampleBufferGetPresentationTimeStamp(s), end = start + CMSampleBufferGetDuration(s), count = CMSampleBufferGetNumSamples(s)
@@ -150,8 +157,7 @@ public final class SegmentRecorder: @unchecked Sendable {
             func index(_ t: CMTime) -> Int { min(max(Int((Double(count) * (t - start).seconds / max((end - start).seconds, 1e-9)).rounded()), 0), count) }
             let from = start < p.first ? index(p.first) : 0, to = end > limit ? index(limit) : count
             // Only a segment boundary may split a buffer; otherwise wait until video has caught up with all of it.
-            let boundary = stopping || (limit - p.first) >= segment - frame
-            if to < count, !boundary { return }
+            if to < count, !cut { return }
             if to > from, let piece = from == 0 && to == count ? s : Self.slice(s, from, to - from) {
                 if input.isReadyForMoreMediaData, input.append(piece) { p.hasAudio = true; audioAt = end }
             }

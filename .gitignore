@@ -34,3 +34,4 @@ apps/*/Generated/
 build/
 dist/
 Local.xcconfig
+ui-test*/

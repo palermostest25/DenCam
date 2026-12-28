@@ -14,7 +14,7 @@ One page, no internet needed.
 | Not ready: storage | Copy, check and delete old sessions, or choose a lower format or planned length |
 | Not ready: no images | Turn the camera off and arm it again. Close other camera apps. Restart the phone |
 | Camera problem while recording | Finished files are safe. On the phone tap Dismiss, wait for Ready, start this camera from its settings in Studio |
-| iPhone says Interrupted | A call, the lock button or another app took the camera. Open DenCam, dismiss, start it again. Turn on a Focus |
+| iPhone says Interrupted | A call, the lock button or another app took the camera. Everything up to that moment is saved. Open DenCam, dismiss, start it again. Turn on a Focus |
 | Phone is hot | Take the case off, more air, out of the sun or light. Use 1080p30. Charge with a slower charger |
 | Picture is old, REC still counts | Only the preview is slow. The recording is fine |
 | Stop is not confirmed | Stop on the phone: hold the dimmed screen for two seconds. Studio closes the session when the phone returns |

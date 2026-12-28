@@ -60,6 +60,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     @ObservationIgnored private var sourceOpen = false
     @ObservationIgnored private var session: CameraSession?
     @ObservationIgnored private var interruption: Issue?
+    /// Set while iOS has been asked for time to finish a file off screen.
+    @ObservationIgnored private var awake: (() -> Void)?
     @ObservationIgnored private var firstFrame: Signal<Int64>?
     @ObservationIgnored private var ended: Signal<Bool>?
     @ObservationIgnored private var startTask: Task<Void, Never>?
@@ -121,10 +123,20 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     public func setVisible(_ now: Bool) {
         visible = now
         if now {
+            awake?()
+            awake = nil
             client.wake()
             if !armed, settings.autoArm, settings.onboarded, facts.cameraAllowed { arm() } else if armed, !sourceOpen, !state.busy { Task { await openPipeline() } }
         }
         publish()
+    }
+
+    /// Called while the app is still in front but something covers it: a call, Control Center, or the way to another app.
+    /// The current file is closed now, while iOS still allows it, and the take goes on in the next file.
+    public func mayLeaveScreen() {
+        guard visible, state == .recording else { return }
+        if awake == nil { awake = facts.finishInBackground() }
+        source.queue.async { [recorder] in recorder?.split() }
     }
 
     /// iOS stops the camera as soon as the app is off screen. End the take ourselves so the last segment is finished properly.
@@ -133,7 +145,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         visible = false
         log("DenCam left the screen while \(state.rawValue)")
         if state == .startPending || state == .recording {
-            let release = facts.finishInBackground()
+            let release = awake ?? facts.finishInBackground()
+            awake = nil
             interrupt(Issue("APP_BACKGROUNDED", "DenCam left the screen, so iOS stopped the camera. Finished segments are safe."))
             Task { _ = await ended?.value; release() }
         }
@@ -697,7 +710,6 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         case "DELETE_VERIFIED":
             let ids = Set(args["clipIds"].array.compactMap(\.string))
             return later { [self] in clearExport(); guard let sid, try store.deleteVerified(sid, ids) else { throw Refusal("NOT_VERIFIED", "A clip has no verified copy") }; sendManifests(); publish(); return .null }
-        case "DIAGNOSTICS": return later { [self] in ["lines": .array(logLines.suffix(200).map { JSON($0) })] }
         default: throw bad("Unknown action \(action)")
         }
     }

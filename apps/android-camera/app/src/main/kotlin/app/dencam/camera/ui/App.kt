@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dencam.camera.CameraController
@@ -234,7 +235,7 @@ private fun Preview(c: CameraController, ui: UiState) {
     val frame by c.preview.collectAsStateWithLifecycle()
     val image = remember(frame) { frame?.let { BitmapFactory.decodeByteArray(it.jpeg, 0, it.jpeg.size)?.asImageBitmap() } }
     val turned = ui.rotation % 180 != 0
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(if (turned) 4f / 5f else 16f / 9f).clip(RoundedCornerShape(16.dp)).background(Color.Black), Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(if (turned) 5f / 4f else 16f / 9f).clip(RoundedCornerShape(16.dp)).background(Color.Black), Alignment.Center) {
         if (image == null) Note("Waiting for the camera")
         else Image(image, "Live preview", (if (turned) Modifier.requiredSize(maxHeight, maxWidth) else Modifier.fillMaxSize()).rotate(ui.rotation.toFloat()), contentScale = ContentScale.Fit)
     }
@@ -437,7 +438,7 @@ private fun Manual(c: CameraController, close: () -> Unit, scope: kotlinx.corout
                 busy = false
             }
         }, enabled = !busy && host.isNotBlank() && Protocol.normaliseCode(code).length == 8) { Text(if (fingerprint == null) "Continue" else "It matches, pair") }
-    }, title = { Text(if (fingerprint == null) "Pair by hand" else "Compare the Studio ID") }, text = {
+    }, properties = DialogProperties(dismissOnClickOutside = false), title = { Text(if (fingerprint == null) "Pair by hand" else "Compare the Studio ID") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val f = fingerprint
             if (f == null) {

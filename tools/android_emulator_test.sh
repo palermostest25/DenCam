@@ -18,3 +18,4 @@ timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null
 adb shell "wm size 720x1520; wm density 280; settings put global hide_error_dialogs 1; for a in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global \$a 0; done"
 adb install -r "$apk"
 python3 -u tools/android_e2e.py --fresh --root --size 1280x720 "${@:2}"
+python3 -u tools/android_ui_test.py --out "${UI_OUT:-ui-test-android}"
