@@ -30,7 +30,7 @@ public sealed partial class MainWindow : Window
     public nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
     public XamlRoot Root => Nav.XamlRoot;
 
-    void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs e) => Content.Navigate(((e.SelectedItem as NavigationViewItem)?.Tag as string) switch
+    void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs e) => Pages.Navigate(((e.SelectedItem as NavigationViewItem)?.Tag as string) switch
     {
         "Sessions" => typeof(SessionsPage),
         "Transfers" => typeof(TransfersPage),
@@ -44,7 +44,7 @@ public sealed partial class MainWindow : Window
         App.Sleep.Set(App.Core.Working);
         var open = App.Core.Transfers.Count(t => t.State is not (TransferState.Verified or TransferState.Paused));
         TransfersItem.InfoBadge = open > 0 ? new InfoBadge { Value = open } : null;
-        (Content.Content as IRefresh)?.Refresh();
+        (Pages.Content as IRefresh)?.Refresh();
     }
 
     async void OnClosing(AppWindow sender, AppWindowClosingEventArgs e)

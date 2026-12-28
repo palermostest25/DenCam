@@ -56,7 +56,7 @@ public sealed class Camera(PairedCamera paired)
 
     public PairedCamera Paired { get; internal set; } = paired;
     public string Id => Paired.DeviceId;
-    public string Name { get; internal set; } = paired.Name;
+    public string Name { get; set; } = paired.Name;
     public bool Simulated { get; internal set; }
     public JsonObject? State { get; private set; }
     public JsonObject? Health { get; internal set; }
