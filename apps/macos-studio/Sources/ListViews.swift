@@ -54,7 +54,7 @@ private struct SessionCard: View {
     @ViewBuilder private func row(_ c: SessionCamera) -> some View {
         let mine = studio.transferList.filter { $0.sessionId == session.id && $0.deviceId == c.deviceId }, safe = mine.filter { $0.state == .verified }.count, state = c.manifest?["state"].string
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(c.name): \(Text2.clock(mine.reduce(0) { $0 + Double($1.clip.durationMs) })), \(safe) of \(mine.count) segments verified"
+            Text("\(c.name): \(Readable.clock(mine.reduce(0) { $0 + Double($1.clip.durationMs) })), \(safe) of \(mine.count) segments verified"
                  + (c.startOffsetMs.map { String(format: ", first frame %+.0f ms ±%.0f", $0, c.clockUncertaintyMs ?? 0) } ?? "") + (c.audioOffsetMs.map { String(format: ", %.3f s into the master", $0 / 1000) } ?? ""))
             if !c.started { Text("Did not record. \(c.startMessage)").foregroundStyle(Ink.warn) }
             if state == "INTERRUPTED" { Text("Interrupted. \(c.stopMessage) The listed segments are complete.").foregroundStyle(Ink.warn) }
@@ -84,7 +84,7 @@ struct TransfersView: View {
         Page(title: "Transfers") {
             Panel {
                 Text(all.isEmpty ? "No footage to copy yet." : open.isEmpty ? "\(all.filter { $0.state == .verified }.count) clips copied and verified"
-                     : "\(open.count) clips left, \(Text2.size(left))" + (rate > 0 ? String(format: " at %.0f Mb/s, about ", rate * 8 / 1e6) + Text2.clock(left / rate * 1000) : "")).font(.headline).accessibilityIdentifier("TransferSummary")
+                     : "\(open.count) clips left, \(Readable.size(left))" + (rate > 0 ? String(format: " at %.0f Mb/s, about ", rate * 8 / 1e6) + Readable.clock(left / rate * 1000) : "")).font(.headline).accessibilityIdentifier("TransferSummary")
                 ProgressView(value: bytes == 0 ? 0 : min(1, all.reduce(0.0) { $0 + Double($1.received) } / bytes))
                 Text(studio.destinationText).foregroundStyle(Ink.muted)
                 HStack {
@@ -112,7 +112,7 @@ struct TransfersView: View {
         }
         return VStack(spacing: 6) {
             HStack {
-                Text("\(camera), segment \(t.clip.seq), \(Text2.size(Double(t.clip.bytes))): \(what)").foregroundStyle(color)
+                Text("\(camera), segment \(t.clip.seq), \(Readable.size(Double(t.clip.bytes))): \(what)").foregroundStyle(color)
                 Spacer()
                 switch t.state {
                 case .verified: Button("Show in Finder") { if let p = t.path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)]) } }

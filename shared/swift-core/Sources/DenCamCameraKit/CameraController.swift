@@ -48,6 +48,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     public let client: StudioClient
     @ObservationIgnored public let source: CaptureSource
     @ObservationIgnored public let facts: DeviceFacts
+    @ObservationIgnored public let codes = CodeReader()
 
     @ObservationIgnored private let store: SessionStore
     @ObservationIgnored private let defaults: UserDefaults
@@ -101,6 +102,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
             error = Issue("PREVIOUS_INTERRUPTED", critical: false, "\"\(s.name)\" was interrupted. \(s.clips.count) finished segments are safe.")
         }
         client.delegate = self
+        clearExport()
         source.onEvent = { [weak self] e in self?.sourceEvent(e) }
         previews.onFrame = { [weak self] f in Task { @MainActor in self?.picture = f; self?.client.offer(f) } }
         client.connect(studio)
@@ -157,11 +159,28 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     }
     public func deleteVerified(_ id: String) {
         guard let s = store[id] else { return }
+        clearExport()
         _ = try? store.deleteVerified(id, Set(s.present.map(\.clipId)).intersection(s.verified))
         sendManifests()
         publish()
     }
     public func file(_ s: CameraSession, _ c: Clip) -> URL { store.file(s.id, c) }
+
+    private var exportArea: URL { mediaRoot.deletingLastPathComponent().appendingPathComponent("Export", isDirectory: true) }
+    /// Leftover links would keep deleted clips on the disk.
+    private func clearExport() { try? FileManager.default.removeItem(at: exportArea) }
+
+    /// A folder with the clips and their manifest, ready for Files or AirDrop. Hard links, so it needs no extra space.
+    /// Studio checks every file against the manifest when this folder is imported.
+    public func exportFolder(_ s: CameraSession) throws -> URL {
+        let fm = FileManager.default
+        clearExport()
+        let folder = exportArea.appendingPathComponent("\(DenCam.sanitise(s.name))-\(s.id.prefix(8))", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for c in s.present { try fm.linkItem(at: file(s, c), to: folder.appendingPathComponent(c.file)) }
+        try s.manifest.data().write(to: folder.appendingPathComponent("manifest.json"))
+        return folder
+    }
 
     /// Pairing replaces the enrolled Studio, so it is refused during a recording.
     public func pair(hosts: [String], port: UInt16, fingerprint: String, name: String, secret: JSON) async throws {
@@ -221,8 +240,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         recorder = r
         self.take = take
         applyPreviewMode()
-        let previews = previews, latest = latestFrame
-        source.setHandlers(video: { b in r.video(b); previews.offer(b); latest.value = Mono.ms(CMSampleBufferGetPresentationTimeStamp(b)) }, audio: { r.audio($0) })
+        let previews = previews, latest = latestFrame, codes = codes
+        source.setHandlers(video: { b in r.video(b); previews.offer(b); codes.offer(b); latest.value = Mono.ms(CMSampleBufferGetPresentationTimeStamp(b)) }, audio: { r.audio($0) })
         do {
             try await source.open(lens, s.format, audio: s.audio && facts.microphoneAllowed, controls)
             sourceOpen = true
@@ -669,7 +688,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         case "CANCEL_TRANSFER": return later { [self] in if let id = args["clipId"].string { client.cancelUpload(id) }; return .null }
         case "DELETE_VERIFIED":
             let ids = Set(args["clipIds"].array.compactMap(\.string))
-            return later { [self] in guard let sid, try store.deleteVerified(sid, ids) else { throw Refusal("NOT_VERIFIED", "A clip has no verified copy") }; sendManifests(); publish(); return .null }
+            return later { [self] in clearExport(); guard let sid, try store.deleteVerified(sid, ids) else { throw Refusal("NOT_VERIFIED", "A clip has no verified copy") }; sendManifests(); publish(); return .null }
         case "DIAGNOSTICS": return later { [self] in ["lines": .array(logLines.suffix(200).map { JSON($0) })] }
         default: throw bad("Unknown action \(action)")
         }

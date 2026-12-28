@@ -85,7 +85,7 @@ struct CamerasView: View {
                 if let session { Text(session.name).font(.title3.weight(.semibold)).lineLimit(1) }
                 else { TextField("Session name", text: $name).textFieldStyle(.roundedBorder).controlSize(.large).frame(maxWidth: 260).onSubmit { studio.settings.lastSessionName = name } }
                 if session != nil {
-                    Text(Text2.clock(elapsed)).font(.system(size: 26, weight: .bold, design: .monospaced)).foregroundStyle(Ink.rec)
+                    Text(Readable.clock(elapsed)).font(.system(size: 26, weight: .bold, design: .monospaced)).foregroundStyle(Ink.rec)
                     Text("\(recording) of \(expected) cameras recording").foregroundStyle(recording == expected ? Ink.text : Ink.rec)
                 } else if !cameras.isEmpty { Text("\(ready) of \(cameras.count) cameras ready").foregroundStyle(ready == cameras.count ? Ink.ok : Ink.warn) }
                 Spacer(minLength: 8)
@@ -219,7 +219,7 @@ struct PairSheet: View {
                         GridRow { Text("Code"); Text("\(o.code.prefix(4))-\(o.code.dropFirst(4))") }
                         GridRow { Text("ID"); Text(DenCam.shortFingerprint(studio.fingerprint)) }
                     }.font(.body.monospaced()).textSelection(.enabled)
-                    Text("Waiting for the phone. This code works once and expires in \(Text2.clock(o.expires.timeIntervalSinceNow * 1000)).").foregroundStyle(Ink.muted)
+                    Text("Waiting for the phone. This code works once and expires in \(Readable.clock(o.expires.timeIntervalSinceNow * 1000)).").foregroundStyle(Ink.muted)
                 }
                 HStack {
                     if let o = offer, added == nil { Button(copied ? "Copied" : "Copy link") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(o.uri, forType: .string); copied = true }.accessibilityIdentifier("CopyPairLink") }

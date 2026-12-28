@@ -1,0 +1,90 @@
+import AVFoundation
+import DenCamCameraKit
+import DenCamCore
+import SwiftUI
+
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+
+/// What this iPhone reports about itself.
+@MainActor final class PhoneFacts: DeviceFacts {
+    let info: DeviceInfo
+    init() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        #if targetEnvironment(simulator)
+        let simulated = true, code = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "Simulator"
+        #else
+        var u = utsname()
+        uname(&u)
+        let simulated = false, code = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        #endif
+        info = DeviceInfo(model: "\(UIDevice.current.model) (\(code))", osVersion: UIDevice.current.systemVersion, appVersion: appVersion, simulated: simulated)
+    }
+    var batteryPercent: Int? { let l = UIDevice.current.batteryLevel; return l < 0 ? nil : Int((l * 100).rounded()) }
+    var charging: Bool? { switch UIDevice.current.batteryState { case .charging, .full: true; case .unplugged: false; default: nil } }
+    var lowPower: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
+    var cameraAllowed: Bool { AVCaptureDevice.authorizationStatus(for: .video) == .authorized }
+    var microphoneAllowed: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+
+    func finishInBackground() -> () -> Void {
+        var id = UIBackgroundTaskIdentifier.invalid
+        let end = { @MainActor in if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid } }
+        id = UIApplication.shared.beginBackgroundTask(withName: "Finish the last segment") { MainActor.assumeIsolated { end() } }
+        return { MainActor.assumeIsolated { end() } }
+    }
+}
+
+@MainActor @Observable final class AppModel {
+    private(set) var camera: CameraController?
+    private(set) var problem: String?
+    var offer: PairOffer?
+
+    init() { open() }
+
+    func open() {
+        do {
+            var root = URL.applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            var v = URLResourceValues()
+            v.isExcludedFromBackup = true // hours of video would fill an iCloud backup
+            try root.setResourceValues(v)
+            #if targetEnvironment(simulator)
+            let source = SyntheticSource()
+            #else
+            let source = VideoCapture()
+            #endif
+            let c = CameraController(root: root, identity: try DeviceIdentity.load(), facts: PhoneFacts(), source: source)
+            #if targetEnvironment(simulator)
+            if case let s = UserDefaults.standard.double(forKey: "segment"), s > 0 { c.update { $0.segmentSeconds = s } }
+            #endif
+            camera = c
+            problem = nil
+        } catch { problem = error.localizedDescription }
+    }
+}
+
+@main struct CameraApp: App {
+    @State private var model = AppModel()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if let c = model.camera { RootView(offer: $model.offer).environment(c) }
+                else {
+                    VStack(spacing: 14) {
+                        Text("DenCam could not open its identity").font(.title2.weight(.semibold))
+                        Text(model.problem ?? "").foregroundStyle(Ink.muted)
+                        Button("Try again") { model.open() }.buttonStyle(.borderedProminent)
+                    }.multilineTextAlignment(.center).padding(24)
+                }
+            }
+            .preferredColorScheme(.dark)
+            .tint(Ink.text)
+            .onOpenURL { model.offer = PairOffer($0.absoluteString) }
+            .onChange(of: phase, initial: true) { _, p in
+                // A call banner or Control Center makes the app inactive but keeps the camera; only the background takes it away.
+                if p == .active { model.camera?.setVisible(true) } else if p == .background { model.camera?.leftScreen() }
+            }
+        }
+    }
+}

@@ -57,18 +57,12 @@ struct PromptSheet: View {
     }
 }
 
-enum Text2 {
-    static func clock(_ ms: Double) -> String { let s = Int(max(0, ms) / 1000); return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%02d:%02d", s / 60, s % 60) }
-    static func size(_ b: Double) -> String { b >= 1e12 ? String(format: "%.1f TB", b / 1e12) : b >= 1e9 ? String(format: "%.1f GB", b / 1e9) : String(format: "%.0f MB", b / 1e6) }
-    static func minutes(_ m: Int64) -> String { m > 120 ? "\(m / 60) h" : "\(m) min" }
-}
-
 extension Camera {
     /// What a tile may claim right now. A silent camera is never shown as recording.
     func label(_ now: Int64) -> (text: String, color: Color) {
         if link(now) == .offline { return ("Offline", Ink.muted) }
         switch recState {
-        case .recording: return ("REC " + Text2.clock(state?["recording"]["elapsedMs"].double ?? 0), Ink.rec)
+        case .recording: return ("REC " + Readable.clock(state?["recording"]["elapsedMs"].double ?? 0), Ink.rec)
         case .ready: return ("Ready", Ink.ok)
         case .complete: return ("Saved", Ink.ok)
         case .startPending: return ("Starting", Ink.warn)
@@ -86,7 +80,7 @@ extension Camera {
         var parts = [paired.model]
         if let h = health {
             if let b = h["battery"]["percent"].int { parts.append("\(b) %" + (h["battery"]["charging"].bool == true ? " charging" : "")) }
-            if let f = h["storage"]["freeBytes"].double { parts.append(Text2.size(f) + (h["estimatedMinutesRemaining"].int.map { ", ~" + Text2.minutes($0) } ?? "")) }
+            if let f = h["storage"]["freeBytes"].double { parts.append(Readable.size(f) + (h["estimatedMinutesRemaining"].int.map { ", ~" + Readable.minutes($0) } ?? "")) }
             if ["serious", "critical"].contains(h["thermal"].string) { parts.append("hot") }
         }
         return parts.joined(separator: "   ")
@@ -116,8 +110,8 @@ extension Studio {
         case .missing: "Not connected: \(path)"
         case .wrongDrive: "A different drive is at \(path)"
         case .notWritable: "Not writable: \(path)"
-        case .lowSpace: "Nearly full: \(path), \(Text2.size(Double(destinationFree))) free"
-        case .ready: "\(path), \(Text2.size(Double(destinationFree))) free"
+        case .lowSpace: "Nearly full: \(path), \(Readable.size(Double(destinationFree))) free"
+        case .ready: "\(path), \(Readable.size(Double(destinationFree))) free"
         }
     }
 

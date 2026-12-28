@@ -33,3 +33,4 @@ tools/.xcodegen/
 apps/*/Generated/
 build/
 dist/
+Local.xcconfig

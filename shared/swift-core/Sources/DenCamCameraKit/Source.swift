@@ -2,6 +2,7 @@
 import AVFoundation
 import CoreImage
 import DenCamCore
+import Vision
 
 public struct Lens: Sendable, Equatable, Identifiable {
     public struct Format: Sendable, Equatable { public let width: Int, height: Int, fps: [Int], codecs: [String]
@@ -80,6 +81,32 @@ public final class PreviewEncoder: @unchecked Sendable {
             let jpeg = context.jpegRepresentation(of: small, colorSpace: color, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.55])
             lock.lock(); busy = false; lock.unlock()
             if let jpeg { onFrame?(PreviewFrame(jpeg: jpeg, width: Int(small.extent.width), height: Int(small.extent.height), monoMs: Mono.ms(pts))) }
+        }
+    }
+}
+
+/// Finds pairing codes in the running camera picture. Idle unless the scanner is open.
+public final class CodeReader: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "dencam.scan", qos: .userInitiated), lock = NSLock()
+    private var handler: (@Sendable (String) -> Void)?, busy = false, last = CMTime.invalid
+
+    public init() {}
+    public func onCode(_ h: (@Sendable (String) -> Void)?) { lock.lock(); handler = h; lock.unlock() }
+
+    public func offer(_ sample: CMSampleBuffer) {
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        lock.lock()
+        let found = handler, take = found != nil && !busy && (!last.isValid || pts < last || (pts - last).seconds >= 0.2)
+        if take { busy = true; last = pts }
+        lock.unlock()
+        guard take else { return }
+        nonisolated(unsafe) let image = CMSampleBufferGetImageBuffer(sample)
+        queue.async { [self] in
+            let request = VNDetectBarcodesRequest()
+            request.symbologies = [.qr]
+            if let image { try? VNImageRequestHandler(cvPixelBuffer: image).perform([request]) }
+            lock.lock(); busy = false; lock.unlock()
+            for text in (request.results ?? []).compactMap(\.payloadStringValue) { found?(text) }
         }
     }
 }

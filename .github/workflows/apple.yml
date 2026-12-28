@@ -38,3 +38,23 @@ jobs:
         with: { name: macos-ui-test, path: ui-test, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v7
         with: { name: macos, path: dist/*.dmg }
+  ios-camera:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - run: ./scripts/install-xcodegen.sh
+      - name: Build for iPhone, unsigned
+        run: ./scripts/build-ios.sh
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install -q -r tools/requirements.txt
+      - run: command -v ffprobe || brew install -q ffmpeg
+      - name: Drive the real app in the Simulator
+        run: python -u tools/ios_e2e.py --out ui-test
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: ios-ui-test, path: ui-test, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v7
+        with: { name: ios, path: "dist/DenCam-*" }

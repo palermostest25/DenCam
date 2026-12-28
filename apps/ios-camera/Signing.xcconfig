@@ -1,0 +1,8 @@
+// Shared defaults. Put your own values in Local.xcconfig (never committed), for example:
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   DENCAM_BUNDLE_ID = com.example.dencam
+DENCAM_VERSION = 0.0.0
+DENCAM_BUILD = 1
+DENCAM_BUNDLE_ID = app.dencam.camera
+CODE_SIGN_STYLE = Automatic
+#include? "Local.xcconfig"
