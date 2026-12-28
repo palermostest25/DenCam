@@ -26,6 +26,7 @@ def see(pattern, timeout=20):
 
 def tab(name):
     """The navigation bar comes last on screen; a panel can have the same word as its title."""
+    see(f'text="{name}"', 60)
     x0, y0, x1, y1 = map(int, re.findall(r'text="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % name, screen())[-1])
     adb("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
 
@@ -57,11 +58,17 @@ async def main():
     await do(tap, "Enter by hand")
     await do(see, "Pair by hand")
     for i, text in enumerate([f"{a.host}:{studio.port}", studio.offer["code"].lower()]):
-        x0, y0, x1, y1 = (await do(fields))[i - 2]  # read again: the keyboard moves the dialog
-        adb("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
-        await asyncio.sleep(1)
-        adb("shell", "input", "text", text)
-        await asyncio.sleep(1)
+        for _ in range(3):  # the first keys can be lost or doubled while the keyboard opens for the first time
+            x0, y0, x1, y1 = (await do(fields))[i - 2]  # read again: the keyboard moves the dialog
+            adb("shell", "input", "tap", str((x0 + x1) // 2), str((y0 + y1) // 2))
+            await asyncio.sleep(1.5)
+            adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 40)
+            adb("shell", "input", "text", text)
+            await asyncio.sleep(1)
+            if f'text="{text}"' in await do(screen):
+                break
+        else:
+            raise AssertionError(f"could not type {text}")
     await do(tap, "Continue")
     short = "-".join(re.findall("....", studio.identity.fingerprint[:16].upper()))
     await do(see, short)
@@ -92,7 +99,7 @@ async def main():
     print("== Export with manifest")
     await do(tab, "Recordings")
     await do(tap, "Export to Downloads")
-    await do(see, "Downloads/DenCam|exported", 40)
+    await do(see, "Exported to Download/DenCam/Local-recording", 40)
     await do(shot, "6-export")
     files = adb("shell", "find /sdcard/Download/DenCam -type f").split()
     manifest = json.loads(adb("shell", "cat", next(f for f in files if f.endswith("manifest.json") and "Local-recording" in f)))

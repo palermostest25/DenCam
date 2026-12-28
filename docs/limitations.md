@@ -4,7 +4,8 @@
 
 - **No physical phone has been tested.** Long recordings, heat, battery drain, real Wi-Fi, microphone sound, lens switching, autofocus and 4K are unverified on every model. See the [test plan](physical-device-test-plan.md) and the [compatibility table](compatibility.md).
 - iPhone capture through the real camera has only been compiled. The Simulator has no camera, so tests there use generated frames.
-- The Android test ran Camera2 and the hardware-codec path in an emulator with a generated picture at 720p30 H.264. HEVC and 4K did not run anywhere.
+- The Android test ran Camera2 and the hardware-codec path in an emulator with a generated picture at 720p30 H.264. HEVC and 4K did not run anywhere. The longest run was 30 minutes in that emulator.
+- Scanning the pairing code with a real camera is untested. The iPhone reader was checked with a generated picture; pairing by link and by hand ran in the emulator and Simulator.
 - Transfer speed over a real access point and with a real USB drive is unmeasured.
 
 ## By design or by platform
