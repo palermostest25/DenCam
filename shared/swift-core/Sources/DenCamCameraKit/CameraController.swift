@@ -136,6 +136,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     public func mayLeaveScreen() {
         guard visible, state == .recording else { return }
         if awake == nil { awake = facts.finishInBackground() }
+        log("DenCam may leave the screen; closing the current file")
         source.queue.async { [recorder] in recorder?.split() }
     }
 
@@ -351,7 +352,9 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         case .first(let ms):
             if state == .startPending { move(.recording) }
             firstFrame?.send(ms)
-        case .segments: if let id = session?.id { sendManifest(id) }; publish()
+        case .segments:
+            if awake != nil || !visible { log("File closed: \(session?.clips.last?.file ?? "")") }
+            if let id = session?.id { sendManifest(id) }; publish()
         case .audioLost: warned.insert("AUDIO_LOST"); event(critical: false, "AUDIO_LOST", "Scratch audio stopped. Video continues.")
         case .failed(let code, let message):
             if state == .startPending || state == .recording { interrupt(Issue(code, message)) }

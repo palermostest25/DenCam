@@ -108,6 +108,8 @@ async def main():
     simctl("launch", udid, "com.apple.mobilesafari")
     await asyncio.sleep(8)
     simctl("io", udid, "screenshot", str(out / "11-other-app.png"))
+    simctl("launch", udid, APP)  # the owner comes back to DenCam, which iOS kept in memory
+    await asyncio.sleep(6)
     data = pathlib.Path(simctl("get_app_container", udid, APP, "data").strip())
     print("phone log:", *(data / "Library/Application Support/dencam.log").read_text().splitlines()[-12:], sep="\n  ")
     link = await relaunch(link)

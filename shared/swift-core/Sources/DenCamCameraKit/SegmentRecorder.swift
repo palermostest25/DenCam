@@ -27,7 +27,7 @@ public final class SegmentRecorder: @unchecked Sendable {
     private var directory: URL!, rotation = 0, startAt = CMTime.invalid
     private var running = false, stopping = false, failed = false, splitNow = false
     private var part: Part?, next: Part?
-    private var takeStart = CMTime.invalid
+    private var takeStart = CMTime.invalid, cutAt = CMTime.invalid // end of a file closed by `split`
     private var heldAudio: [CMSampleBuffer] = []
     private var audioAt = CMTime.invalid, audioLost = false
     private var closedBytes: Int64 = 0
@@ -82,10 +82,17 @@ public final class SegmentRecorder: @unchecked Sendable {
         closing.notify(queue: queue) { self.running = false; self.events(.finished) }
     }
 
-    /// Closes the current file at the next frame and carries on in a new one. Nothing is lost if the next one never closes.
+    /// Closes the current file at once; the next frame begins a new one. If the next file is not open yet, the cut follows
+    /// as soon as it is.
     public func split() {
         dispatchPrecondition(condition: .onQueue(queue))
-        if part != nil, !stopping { splitNow = true }
+        guard let p = part, !stopping, !failed else { return }
+        guard next != nil else { splitNow = true; return }
+        cutAt = p.last + frame
+        flushAudio(until: cutAt, cut: true)
+        close(p, end: cutAt)
+        part = nil
+        lock.lock(); current = nil; lock.unlock()
     }
 
     public func dropped(_ n: Int64 = 1) { if part != nil { share { $0.dropped += n } } }
@@ -130,7 +137,10 @@ public final class SegmentRecorder: @unchecked Sendable {
             flushAudio(until: pts, cut: true)
             n.gapUs = Int64(((pts - p.last - frame).seconds * 1_000_000).rounded())
             close(p, end: pts)
+        } else if cutAt.isValid {
+            n.gapUs = Int64(((pts - cutAt).seconds * 1_000_000).rounded())
         }
+        cutAt = .invalid
         n.first = pts
         n.writer.startSession(atSourceTime: pts)
         part = n
