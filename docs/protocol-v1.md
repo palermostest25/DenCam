@@ -103,11 +103,11 @@ All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown re
 | `STOP` | | must name the active session |
 | `PREVIEW_MODE` | `mode: off\|grid\|focus` | |
 | `LIST_CLIPS` | | re-sends manifests |
-| `TRANSFER` / `CANCEL_TRANSFER` | `clipId` | phone dials a `transfer` channel |
+| `TRANSFER` / `CANCEL_TRANSFER` | `clipId` | phone dials a `transfer` channel; refused with `RECORDING` while recording |
 | `DELETE_VERIFIED` | `clipIds` | phone deletes only clips it holds a VERIFIED receipt for |
 | `DIAGNOSTICS` | | RESULT data: recent redacted log lines |
 
-Session rules: `START_AT` for the session already recording is accepted without effect; for another session → `SESSION_ACTIVE`; for one that already ended → `SESSION_CLOSED`. `STOP` for a different session → `WRONG_SESSION`; for one already finished → accepted, no effect. A session belongs to the Studio that started it.
+Session rules: `START_AT` for the session already recording is accepted without effect; for another session → `SESSION_ACTIVE`; for one that already ended → `SESSION_CLOSED`. `STOP` for a different session → `WRONG_SESSION`; for one already finished → accepted without effect. The RESULT of `STOP` is `ok:false` when the session did not end as `COMPLETE`. A session belongs to the Studio that started it.
 
 **Loss of the control channel never stops a recording.**
 

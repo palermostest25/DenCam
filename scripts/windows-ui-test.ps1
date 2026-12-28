@@ -1,0 +1,94 @@
+# Drives the published Studio through UI Automation with simulated cameras and saves screenshots.
+# The window, clicks, pairing, recording and copying are real; only the phones are simulated.
+param([Parameter(Mandatory)][string]$App, [string]$Out = "ui-test", [string]$Python = "python")
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+$A = [System.Windows.Automation.AutomationElement]
+New-Item -ItemType Directory -Force $Out | Out-Null
+$work = Join-Path ([IO.Path]::GetTempPath()) ("dencam-ui-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$ssd = Join-Path $work "ssd"
+New-Item -ItemType Directory -Force "$ssd\DenCam", "$work\studio" | Out-Null
+$marker = [guid]::NewGuid().ToString()
+"{`"id`":`"$marker`"}" | Set-Content "$ssd\DenCam\.dencam-destination.json"
+@{ path = $ssd; markerId = $marker } | ConvertTo-Json | Set-Content "$work\studio\destination.json"
+$env:DENCAM_DATA = "$work\studio"
+$studio = Start-Process $App -PassThru
+
+function Find([string]$prop, [string]$value, [int]$seconds = 20) {
+    $c = New-Object System.Windows.Automation.PropertyCondition($A::$prop, $value)
+    $end = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $end) {
+        if ($studio.HasExited) { throw "Studio exited with $($studio.ExitCode)" }
+        $studio.Refresh()
+        if ($studio.MainWindowHandle -ne 0) {
+            $e = $A::FromHandle($studio.MainWindowHandle).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+            if ($e) { return $e }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Not found: $value"
+}
+function Press($e) {
+    $p = $null
+    if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
+    else { $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+}
+function Shot([string]$name) {
+    Start-Sleep -Milliseconds 900
+    $r = $A::FromHandle($studio.MainWindowHandle).Current.BoundingRectangle
+    $b = New-Object System.Drawing.Bitmap([int]$r.Width, [int]$r.Height)
+    [System.Drawing.Graphics]::FromImage($b).CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $b.Size)
+    $b.Save((Join-Path (Resolve-Path $Out) "$name.png"))
+}
+function WaitFor([scriptblock]$test, [string]$what, [int]$seconds = 40) {
+    $end = (Get-Date).AddSeconds($seconds)
+    while (-not (& $test)) { if ((Get-Date) -gt $end) { throw "Timed out: $what" }; Start-Sleep -Milliseconds 300 }
+    Write-Host "ok: $what"
+}
+
+$sim = $null
+try {
+    Find "AutomationIdProperty" "AddCamera" 60 | Out-Null
+    Shot "1-first-run"
+    $info = New-Object Diagnostics.ProcessStartInfo($Python, "-u tools/dencam_ref/simulator.py --stdin --segment 4 --clip-bytes 20000000 --data `"$work\phones`"")
+    $info.RedirectStandardInput = $true; $info.UseShellExecute = $false
+    $sim = [Diagnostics.Process]::Start($info)
+    foreach ($i in 1..4) {
+        Press (Find "AutomationIdProperty" "AddCamera")
+        $copy = Find "AutomationIdProperty" "CopyPairLink"
+        if ($i -eq 1) { Shot "2-pairing" }
+        Press $copy
+        Start-Sleep -Milliseconds 500
+        $link = [System.Windows.Forms.Clipboard]::GetText()
+        if ($link -notlike "dencam://pair*") { throw "Clipboard holds: $link" }
+        $sim.StandardInput.WriteLine("pair $link"); $sim.StandardInput.Flush()
+        Press (Find "NameProperty" "Done" 30)
+        Write-Host "ok: camera $i paired through the dialog"
+        Start-Sleep 1
+    }
+    Start-Sleep 2
+    Shot "3-ready"
+    Press (Find "AutomationIdProperty" "RecordAll")
+    WaitFor { Get-ChildItem "$work\studio\sessions\*.json" -ErrorAction SilentlyContinue } "session created"
+    Start-Sleep 7
+    Shot "4-recording"
+    Press (Find "AutomationIdProperty" "RecordAll")
+    Press (Find "NameProperty" "Stop all")
+    Start-Sleep 1
+    # The confirmation button and the main button share a name; the dialog one is a primary button.
+    $dialog = $A::FromHandle($studio.MainWindowHandle).FindFirst("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, "PrimaryButton")))
+    if ($dialog) { Press $dialog }
+    Press (Find "AutomationIdProperty" "NavTransfers")
+    Shot "5-transfers"
+    WaitFor { $f = Get-ChildItem $ssd -Recurse -Filter "*.mp4"; $f.Count -ge 8 -and -not (Get-ChildItem $ssd -Recurse -Filter "*.part") } "all clips copied and published" 90
+    Shot "6-verified"
+    Press (Find "AutomationIdProperty" "NavSessions"); Shot "7-sessions"
+    Press (Find "AutomationIdProperty" "NavSettings"); Shot "8-settings"
+    Press (Find "AutomationIdProperty" "NavDiagnostics"); Shot "9-diagnostics"
+    Write-Host "PASS"
+}
+catch { try { Shot "failure" } catch {}; throw }
+finally {
+    if ($sim -and -not $sim.HasExited) { $sim.Kill() }
+    if (-not $studio.HasExited) { $studio.Kill() }
+}

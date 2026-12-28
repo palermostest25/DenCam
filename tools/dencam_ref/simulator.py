@@ -252,7 +252,13 @@ class SimCamera:
                 raise Refused("WRONG_SESSION", "That session is not the active one")
             if not busy and sid not in self.sessions:
                 raise Refused("WRONG_SESSION", "Unknown session")
-            return self._stop() if busy else None
+            if busy:
+                return self._stop()
+            if self.sessions[sid]["state"] != "COMPLETE":
+                async def unclean():
+                    raise Refused("INTERRUPTED", "The recording did not complete cleanly")
+                return unclean()
+            return None
         if a in ("SET_FORMAT", "SET_ORIENTATION", "ARM", "DISARM") and busy:
             raise Refused("RECORDING", "Not possible while recording")
         if a == "SET_FORMAT":

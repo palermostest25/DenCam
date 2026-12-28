@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page x:Class="DenCam.Studio.Views.CamerasPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="{StaticResource Base}">
+    <Grid Padding="20,12,20,20" RowSpacing="14" ColumnSpacing="16">
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+
+        <Border Grid.ColumnSpan="2" Style="{StaticResource PanelStyle}">
+            <Grid ColumnSpacing="16" RowSpacing="10">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <TextBox x:Name="SessionName" PlaceholderText="Session name" Width="280" MaxLength="80" VerticalAlignment="Center" AutomationProperties.AutomationId="SessionName" />
+                    <TextBlock x:Name="Elapsed" FontSize="28" FontFamily="Consolas" FontWeight="Bold" Foreground="{StaticResource Rec}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="Readiness" FontSize="16" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="AddButton" Content="Add camera" Click="Add" AutomationProperties.AutomationId="AddCamera" />
+                    <Button x:Name="CheckButton" Content="Check cameras" Click="Check" AutomationProperties.AutomationId="CheckCameras" />
+                    <Button x:Name="RecordButton" Style="{StaticResource RecButton}" Content="Record all" Click="RecordOrStop" AutomationProperties.AutomationId="RecordAll">
+                        <Button.KeyboardAccelerators><KeyboardAccelerator Modifiers="Control" Key="R" /></Button.KeyboardAccelerators>
+                    </Button>
+                </StackPanel>
+                <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="24">
+                    <HyperlinkButton x:Name="DestinationButton" Padding="0" Click="ChooseDestination" />
+                    <TextBlock x:Name="NetworkText" Style="{StaticResource Quiet}" VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <ItemsControl x:Name="AlertList" Grid.Row="1" Grid.ColumnSpan="2" />
+
+        <Grid Grid.Row="2">
+            <GridView x:Name="Tiles" SelectionMode="Single" SelectionChanged="Selected" SizeChanged="Resize" Padding="0">
+                <GridView.ItemContainerStyle>
+                    <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+                        <Setter Property="Margin" Value="0,0,12,12" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                    </Style>
+                </GridView.ItemContainerStyle>
+            </GridView>
+            <StackPanel x:Name="Welcome" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460" Visibility="Collapsed">
+                <TextBlock Text="Add your first camera" Style="{StaticResource Title}" HorizontalAlignment="Center" />
+                <TextBlock Style="{StaticResource Quiet}" TextAlignment="Center" Text="Put the phone and this computer on the same Wi-Fi. Open DenCam on the phone, then scan the code Studio shows you. You only do this once per phone." />
+                <Button Content="Add camera" HorizontalAlignment="Center" Style="{StaticResource AccentButtonStyle}" Click="Add" />
+            </StackPanel>
+        </Grid>
+        <ContentControl x:Name="Side" Grid.Row="2" Grid.Column="1" VerticalContentAlignment="Stretch" />
+    </Grid>
+</Page>

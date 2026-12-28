@@ -1,0 +1,102 @@
+using DenCam.Core;
+using DenCam.Studio.Views;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace DenCam.Studio;
+
+/// <summary>Pages refresh from the core on one shared timer, so what is shown is always the current state.</summary>
+public interface IRefresh { void Refresh(); }
+
+public sealed partial class MainWindow : Window
+{
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    bool closing;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(Bar);
+        AppWindow.SetIcon("Assets/DenCam.ico");
+        AppWindow.Resize(new(1440, 920));
+        AppWindow.Closing += OnClosing;
+        Nav.SelectedItem = Nav.MenuItems[0];
+        timer.Tick += (_, _) => Tick();
+        timer.Start();
+    }
+
+    public nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
+    public XamlRoot Root => Nav.XamlRoot;
+
+    void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs e) => Content.Navigate(((e.SelectedItem as NavigationViewItem)?.Tag as string) switch
+    {
+        "Sessions" => typeof(SessionsPage),
+        "Transfers" => typeof(TransfersPage),
+        "Settings" => typeof(SettingsPage),
+        "Diagnostics" => typeof(DiagnosticsPage),
+        _ => typeof(CamerasPage),
+    });
+
+    void Tick()
+    {
+        App.Sleep.Set(App.Core.Working);
+        var open = App.Core.Transfers.Count(t => t.State is not (TransferState.Verified or TransferState.Paused));
+        TransfersItem.InfoBadge = open > 0 ? new InfoBadge { Value = open } : null;
+        (Content.Content as IRefresh)?.Refresh();
+    }
+
+    async void OnClosing(AppWindow sender, AppWindowClosingEventArgs e)
+    {
+        if (closing) return;
+        e.Cancel = true;
+        if (App.Core.Working && !await Ui.Confirm(App.Core.Sessions.Active != null ? "Cameras are still recording" : "Footage is still copying",
+            "Closing Studio does not stop the cameras. They keep recording on the phones, and copying resumes when you open Studio again.", "Close Studio")) return;
+        closing = true;
+        timer.Stop();
+        await App.Shutdown();
+        Close();
+    }
+}
+
+static class Ui
+{
+    public static async Task<bool> Confirm(string title, string text, string action, string cancel = "Cancel") => await new ContentDialog
+    {
+        XamlRoot = App.Window.Root, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = action, CloseButtonText = cancel, DefaultButton = ContentDialogButton.Close,
+    }.ShowAsync() == ContentDialogResult.Primary;
+
+    public static async Task Tell(string title, string text) => await new ContentDialog
+    {
+        XamlRoot = App.Window.Root, Title = title, Content = new ScrollViewer { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } }, CloseButtonText = "Close",
+    }.ShowAsync();
+
+    public static string Clock(double ms) { var t = TimeSpan.FromMilliseconds(Math.Max(0, ms)); return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t:mm\\:ss}" : $"{t:mm\\:ss}"; }
+    public static string Size(double bytes) => bytes >= 1e12 ? $"{bytes / 1e12:0.0} TB" : bytes >= 1e9 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0} MB";
+
+    public static async Task<bool> ChooseDestination()
+    {
+        var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(App.Window.AppWindow.Id) { CommitButtonText = "Save footage here" };
+        if (await picker.PickSingleFolderAsync() is not { } folder) return false;
+        try { App.Core.Destination.Choose(folder.Path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { await Tell("DenCam cannot write to this folder", e.Message); return false; }
+        if (App.Core.Destination.FileSystem == "FAT32") await Tell("This drive is FAT32", "Files on it cannot be larger than 4 GB. DenCam's segments stay below that, but exFAT or NTFS is safer for footage.");
+        return true;
+    }
+
+    public static string DestinationText()
+    {
+        var (status, free) = App.Core.Destination.Check();
+        var path = App.Core.Destination.Current?.Path;
+        return status switch
+        {
+            DestinationStatus.NotChosen => "Choose where to save footage",
+            DestinationStatus.Missing => $"Not connected: {path}",
+            DestinationStatus.WrongDrive => $"A different drive is at {path}",
+            DestinationStatus.NotWritable => $"Not writable: {path}",
+            DestinationStatus.LowSpace => $"Nearly full: {path}, {Size(free)} free",
+            _ => $"{path}, {Size(free)} free",
+        };
+    }
+}

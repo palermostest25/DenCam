@@ -1,0 +1,63 @@
+name: Windows Studio
+on:
+  push: { branches: [main], paths: [apps/windows-studio/**, protocol/**, tools/**, scripts/windows-ui-test.ps1, VERSION, .github/workflows/windows.yml] }
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    secrets: { WINDOWS_PFX: { required: false }, WINDOWS_PFX_PASSWORD: { required: false } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install -q -r tools/requirements.txt
+      - name: Core tests with simulated cameras
+        run: dotnet test apps/windows-studio/tests/DenCam.Core.Tests --logger "console;verbosity=normal"
+        env: { DENCAM_PYTHON: python }
+      - name: Publish x64 and arm64
+        run: |
+          foreach ($a in "x64","arm64") {
+            dotnet publish apps/windows-studio/src/DenCam.Studio -c Release -r win-$a -p:Platform=$a -o publish/$a
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - name: Drive the real app
+        run: ./scripts/windows-ui-test.ps1 -App publish/x64/DenCamStudio.exe -Out ui-test
+        shell: powershell
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: windows-ui-test, path: ui-test, if-no-files-found: ignore }
+      - name: Sign app and build installers
+        env: { PFX: "${{ secrets.WINDOWS_PFX }}", PFX_PASSWORD: "${{ secrets.WINDOWS_PFX_PASSWORD }}" }
+        run: |
+          $version = (Get-Content VERSION).Trim()
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1).FullName
+          if ($env:PFX) { [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\s.pfx", [Convert]::FromBase64String($env:PFX)) }
+          function Sign($file) { if ($env:PFX) { & $signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f "$env:RUNNER_TEMP\s.pfx" /p $env:PFX_PASSWORD $file; if ($LASTEXITCODE) { exit 1 } } }
+          foreach ($a in "x64","arm64") {
+            Sign "publish/$a/DenCamStudio.exe"
+            & $iscc /Qp "/DVersion=$version" "/DArch=$a" "/DSource=$PWD\publish\$a" "/Odist" apps/windows-studio/installer/DenCamStudio.iss
+            if ($LASTEXITCODE) { exit 1 }
+            Sign "dist/DenCamStudio-$version-windows-$a-setup.exe"
+          }
+          if (-not $env:PFX) { Write-Host "::notice::No Windows certificate configured; installers are unsigned" }
+      - name: Install, start and uninstall
+        run: |
+          $setup = Get-ChildItem dist/*x64-setup.exe
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          $exe = "$env:ProgramFiles\DenCam Studio\DenCamStudio.exe"
+          $p = Start-Process $exe -PassThru; Start-Sleep 8
+          if ($p.HasExited) { throw "Installed app exited" }
+          if (-not (netsh advfirewall firewall show rule name="DenCam Studio" | Select-String LocalSubnet)) { throw "Firewall rule missing or too wide" }
+          Stop-Process $p; Start-Sleep 2
+          Start-Process "$env:ProgramFiles\DenCam Studio\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 3; if (Test-Path $exe) { throw "Uninstall left the app behind" }
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: dist/*.exe }
