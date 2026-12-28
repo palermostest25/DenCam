@@ -49,6 +49,7 @@ struct Setup: View {
             Panel {
                 Text("Diagnostics").font(.headline)
                 Note("Version \(appVersion), protocol \(DenCam.major).\(DenCam.minor). Logs hold no video and no keys.")
+                if let d = signedUntil { Note("Signed until \(d.formatted(date: .long, time: .omitted)). Install a freshly signed build before then.", d.timeIntervalSinceNow < 30 * 86_400 ? Ink.rec : Ink.muted) }
                 ShareLink("Share log", item: c.logLines.joined(separator: "\n")).buttonStyle(.bordered)
             }
         }

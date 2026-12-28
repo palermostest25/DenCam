@@ -5,6 +5,14 @@ import SwiftUI
 
 let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
 
+/// When the owner's signature on this build runs out. Nil in the Simulator and for App Store builds.
+let signedUntil: Date? = {
+    guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"), let d = try? Data(contentsOf: url),
+          let from = d.range(of: Data("<?xml".utf8)), let to = d.range(of: Data("</plist>".utf8)), from.lowerBound < to.upperBound,
+          let p = try? PropertyListSerialization.propertyList(from: d[from.lowerBound..<to.upperBound], format: nil) as? [String: Any] else { return nil }
+    return p["ExpirationDate"] as? Date
+}()
+
 /// What this iPhone reports about itself.
 @MainActor final class PhoneFacts: DeviceFacts {
     let info: DeviceInfo

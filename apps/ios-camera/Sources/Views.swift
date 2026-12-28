@@ -181,6 +181,7 @@ struct Home: View {
                     if c.state.busy { Text(Readable.clock(Double(c.elapsedMs))).font(.title.monospacedDigit()) }
                 }
                 if let e = c.error { Note(e.message, Ink.warn); if !c.state.busy { Button("Dismiss") { c.dismissError() }.buttonStyle(.bordered) } }
+                if let d = signedUntil, d.timeIntervalSinceNow < 30 * 86_400 { Note("DenCam stops opening after \(d.formatted(date: .long, time: .omitted)). Install a freshly signed build.", Ink.warn) }
                 ForEach(c.issues.filter { $0.code != "NOT_ARMED" }) { Note($0.message, $0.critical ? Ink.rec : Ink.warn) }
             }
             if c.armed { LivePicture() }
