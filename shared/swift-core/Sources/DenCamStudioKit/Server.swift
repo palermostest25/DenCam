@@ -102,7 +102,7 @@ public struct StudioIdentity {
     private func accept(_ connection: NWConnection) {
         guard pending < 64 else { connection.cancel(); return }
         pending += 1
-        let channel = NetworkChannel(connection), studio = studio
+        let channel = TLSChannel(connection), studio = studio
         Task {
             let ok = (try? await channel.open(timeout: 10)) != nil
             pending -= 1

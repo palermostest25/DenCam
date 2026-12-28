@@ -62,12 +62,13 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     /// nil until iOS has shown its answer to the local network question.
     public private(set) var localNetworkAllowed: Bool?
     @ObservationIgnored weak var delegate: StudioClientDelegate?
-    @ObservationIgnored private let identity: DeviceIdentity, info: DeviceInfo
+    @ObservationIgnored private let identity: DeviceIdentity
+    @ObservationIgnored private let info: DeviceInfo
     @ObservationIgnored private var studio: PairedStudio?
-    @ObservationIgnored private var control: NetworkChannel?
+    @ObservationIgnored private var control: TLSChannel?
     @ObservationIgnored private var loops: [Task<Void, Never>] = []
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var sockets: [String: NetworkChannel] = [:]
+    @ObservationIgnored private var sockets: [String: TLSChannel] = [:]
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var found: NWEndpoint?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
@@ -110,10 +111,10 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     }
 
     /// Opens and authenticates one channel. The certificate pin is checked before anything is sent.
-    private func open(_ channel: String, _ endpoints: [NWEndpoint], _ fingerprint: String, pairing: JSON = .null) async throws -> NetworkChannel {
+    private func open(_ channel: String, _ endpoints: [NWEndpoint], _ fingerprint: String, pairing: JSON = .null) async throws -> TLSChannel {
         var problem: Error = ProtocolError("OFFLINE", "No address is known for Studio")
         for e in endpoints {
-            let c = NetworkChannel(NWConnection(to: e, using: NetworkChannel.pinned { $0 == fingerprint }))
+            let c = TLSChannel(NWConnection(to: e, using: TLSChannel.pinned { $0 == fingerprint }))
             do {
                 try await c.open(timeout: 5)
                 let challenge = try await c.receive(timeout: 8)
@@ -199,7 +200,7 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     /// Reads the certificate Studio presents without sending it anything.
     public func fingerprint(host: String, port: UInt16) async throws -> String {
         let seen = Seen()
-        let c = NetworkChannel(NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!), using: NetworkChannel.pinned { seen.value = $0; return false }))
+        let c = TLSChannel(NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!), using: TLSChannel.pinned { seen.value = $0; return false }))
         do { try await c.open(timeout: 6) } catch { if seen.value == nil { c.close(); throw error } }
         c.close()
         return seen.value!
@@ -296,7 +297,7 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     public func askForLocalNetwork() { if studio == nil { browser?.cancel(); browse(nil) } }
 }
 
-extension NetworkChannel {
+extension TLSChannel {
     var remote: (NWEndpoint.Host, NWEndpoint.Port)? { if case .hostPort(let h, let p) = connection.currentPath?.remoteEndpoint { return (h, p) } else { return nil } }
     var remotePort: UInt16? { remote?.1.rawValue }
     /// Without the interface suffix, unless the address only works with it.

@@ -1,0 +1,66 @@
+name: DenCamStudio
+options: { bundleIdPrefix: app.dencam, deploymentTarget: { macOS: "15.0" }, createIntermediateGroups: true }
+packages:
+  Core: { path: ../../shared/swift-core }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "$(DENCAM_VERSION)"
+    CURRENT_PROJECT_VERSION: "$(DENCAM_BUILD)"
+    DENCAM_VERSION: 0.0.0
+    DENCAM_BUILD: 1
+targets:
+  DenCam Studio:
+    type: application
+    platform: macOS
+    sources: [Sources, Resources]
+    dependencies: [{ package: Core, product: DenCamStudioKit }]
+    entitlements:
+      path: Generated/DenCamStudio.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.server: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: DenCam Studio
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSApplicationCategoryType: public.app-category.video
+        NSHumanReadableCopyright: MIT License
+        NSLocalNetworkUsageDescription: Studio finds and controls your cameras over your own Wi-Fi.
+        NSBonjourServices: [_dencam._tcp]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.dencam.studio
+        PRODUCT_NAME: DenCam Studio
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ARCHS: arm64 x86_64
+        COMBINE_HIDPI_IMAGES: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+  UITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.dencam.studio.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+schemes:
+  DenCam Studio:
+    build: { targets: { DenCam Studio: all } }
+    run: { config: Debug }
+    archive: { config: Release }
+  UITests:
+    build: { targets: { UITests: [test] } }
+    test: { targets: [UITests] }

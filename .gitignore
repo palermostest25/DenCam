@@ -28,3 +28,8 @@ obj/
 *.user
 *.pfx
 artifacts/
+tools/.xcodegen/
+*.xcodeproj/
+apps/*/Generated/
+build/
+dist/

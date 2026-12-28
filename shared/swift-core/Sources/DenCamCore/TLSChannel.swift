@@ -4,7 +4,7 @@ import Network
 import Security
 
 /// FrameChannel over TLS with Network.framework.
-public final class NetworkChannel: FrameChannel, @unchecked Sendable {
+public final class TLSChannel: FrameChannel, @unchecked Sendable {
     public let connection: NWConnection
     private let queue: DispatchQueue
     private var limits = FrameLimits.preAuth

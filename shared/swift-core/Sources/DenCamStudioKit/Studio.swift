@@ -87,6 +87,14 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public func log(_ line: String) {
         logLines.append("\(Self.clockFormat.string(from: Date())) \(line)")
         if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
+        // Also on disk, so the reason for a crash survives it.
+        let file = data.appendingPathComponent("studio.log"), old = data.appendingPathComponent("studio.old.log")
+        if Storage.size(file) > 2_000_000 { try? FileManager.default.removeItem(at: old); try? FileManager.default.moveItem(at: file, to: old) }
+        if !Storage.exists(file) { try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: true); FileManager.default.createFile(atPath: file.path, contents: nil) }
+        guard let f = try? FileHandle(forWritingTo: file) else { return }
+        _ = try? f.seekToEnd()
+        try? f.write(contentsOf: Data("\(Date().ISO8601Format()) \(line)\n".utf8))
+        try? f.close()
     }
 
     private func save<T: Encodable>(_ v: T, _ name: String) {
@@ -104,6 +112,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     private func update(_ id: String, camera: String, _ change: (inout SessionCamera) -> Void) {
         update(id) { s in if let i = s.cameras.firstIndex(where: { $0.deviceId == camera }) { change(&s.cameras[i]) } }
     }
+
+    /// Operator edits such as a manual offset; also refreshes session.json on the drive.
+    public func edit(_ id: String, camera: String, _ change: (inout SessionCamera) -> Void) { update(id, camera: camera, change); writeSessionFile(id) }
+    public func renamed(_ c: Camera, _ name: String) { c.name = name }
 
     // MARK: Connections
 

@@ -38,14 +38,15 @@ public sealed partial class MainWindow : Window
     public nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
     public XamlRoot Root => Nav.XamlRoot;
 
-    void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs e) => Pages.Navigate(((e.SelectedItem as NavigationViewItem)?.Tag as string) switch
+    // Set directly: Frame.Navigate crashes for pages that have no XAML file.
+    void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs e) => Pages.Content = (e.SelectedItem as NavigationViewItem)?.Tag switch
     {
-        "Sessions" => typeof(SessionsPage),
-        "Transfers" => typeof(TransfersPage),
-        "Settings" => typeof(SettingsPage),
-        "Diagnostics" => typeof(DiagnosticsPage),
-        _ => typeof(CamerasPage),
-    });
+        "Sessions" => new SessionsPage(),
+        "Transfers" => new TransfersPage(),
+        "Settings" => new SettingsPage(),
+        "Diagnostics" => new DiagnosticsPage(),
+        _ => (Page)new CamerasPage(),
+    };
 
     void Tick()
     {

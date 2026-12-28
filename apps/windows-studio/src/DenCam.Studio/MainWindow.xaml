@@ -13,7 +13,7 @@
                 <NavigationViewItem Content="Settings" Tag="Settings" AutomationProperties.AutomationId="NavSettings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon></NavigationViewItem>
                 <NavigationViewItem Content="Diagnostics" Tag="Diagnostics" AutomationProperties.AutomationId="NavDiagnostics"><NavigationViewItem.Icon><FontIcon Glyph="&#xE9D9;" /></NavigationViewItem.Icon></NavigationViewItem>
             </NavigationView.FooterMenuItems>
-            <Frame x:Name="Pages" />
+            <ContentControl x:Name="Pages" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
         </NavigationView>
     </Grid>
 </Window>

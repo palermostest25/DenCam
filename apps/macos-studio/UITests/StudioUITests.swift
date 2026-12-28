@@ -1,0 +1,65 @@
+import XCTest
+
+/// Drives the built app the way an operator does. tools/macos_ui_test.py runs the simulated phones.
+final class StudioUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        app = env["DENCAM_APP"].map { XCUIApplication(url: URL(fileURLWithPath: $0)) } ?? XCUIApplication(bundleIdentifier: "app.dencam.studio")
+        app.launchEnvironment["DENCAM_PROFILE"] = env["DENCAM_PROFILE"] ?? "uitest"
+    }
+
+    private func shot(_ name: String) {
+        Thread.sleep(forTimeInterval: 0.8)
+        let a = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+    private func text(_ s: String, _ seconds: Double = 30) {
+        let e = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", s, s)).firstMatch
+        XCTAssert(e.waitForExistence(timeout: seconds), "Not shown: \(s)")
+    }
+    private func press(_ id: String) {
+        let e = app.descendants(matching: .any).matching(identifier: id).firstMatch
+        XCTAssert(e.waitForExistence(timeout: 20), "Not found: \(id)")
+        e.click()
+    }
+
+    func testPairRecordStopAndCopy() {
+        app.launch()
+        text("Add your first camera", 60)
+        shot("1-first-run")
+        for i in 1...4 {
+            press("AddCamera")
+            press("CopyPairLink")
+            if i == 1 { shot("2-pairing") }
+            text("is paired")
+            press("ClosePairing")
+        }
+        text("4 of 4 cameras ready")
+        shot("3-ready")
+        press("RecordAll")
+        text("4 of 4 cameras recording")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sim 1'")).firstMatch.click()
+        text("Camera settings")
+        Thread.sleep(forTimeInterval: 6)
+        shot("4-recording")
+        press("RecordAll")
+        shot("5-confirm-stop")
+        press("ConfirmPrompt")
+        press("NavTransfers")
+        shot("6-transfers")
+        text("clips copied and verified", 90)
+        shot("7-verified")
+        press("NavSessions")
+        text("segments verified")
+        shot("8-sessions")
+        press("NavSettings")
+        shot("9-settings")
+        press("NavDiagnostics")
+        shot("10-diagnostics")
+    }
+}

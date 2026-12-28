@@ -49,7 +49,9 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     @ObservationIgnored public let source: CaptureSource
     @ObservationIgnored public let facts: DeviceFacts
 
-    @ObservationIgnored private let store: SessionStore, defaults: UserDefaults, mediaRoot: URL
+    @ObservationIgnored private let store: SessionStore
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let mediaRoot: URL
     @ObservationIgnored private let io = DispatchQueue(label: "dencam.journal", qos: .userInitiated)
     @ObservationIgnored private let previews = PreviewEncoder()
     @ObservationIgnored private var recorder: SegmentRecorder?
@@ -214,7 +216,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         let take = Take()
         let r = SegmentRecorder(queue: source.queue, format: s.format, audio: s.audio && facts.microphoneAllowed, segmentSeconds: s.segmentSeconds) { [weak self, store, io] e in
             // The journal is written in order, off the capture queue, before the event counts as having happened.
-            io.async { if let s = take.session { Self.journal(e, s, store) { change in Task { @MainActor in self?.recorderEvent(change) } } } }
+            io.async { if let s = take.session { Self.journal(e, s, store) { change in Task { @MainActor [weak self] in self?.recorderEvent(change) } } } }
         }
         recorder = r
         self.take = take
