@@ -18,6 +18,7 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Core?.Log($"Fatal: {e.ExceptionObject}");
         UnhandledException += (_, e) =>
         {
             Core?.Log($"Unhandled: {e.Exception}");

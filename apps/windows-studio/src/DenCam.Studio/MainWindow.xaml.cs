@@ -13,12 +13,16 @@ public sealed partial class MainWindow : Window
 {
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     bool closing;
+    int badge;
 
     public MainWindow()
     {
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(Bar);
+        var bar = AppWindow.TitleBar;
+        (bar.ButtonForegroundColor, bar.ButtonInactiveForegroundColor, bar.ButtonHoverForegroundColor) = (Microsoft.UI.Colors.White, Microsoft.UI.Colors.Gray, Microsoft.UI.Colors.White);
+        (bar.ButtonBackgroundColor, bar.ButtonInactiveBackgroundColor, bar.ButtonHoverBackgroundColor) = (Microsoft.UI.Colors.Transparent, Microsoft.UI.Colors.Transparent, Windows.UI.Color.FromArgb(40, 255, 255, 255));
         AppWindow.SetIcon("Assets/DenCam.ico");
         // Sizes are physical pixels: follow the display scale and never open larger than the screen.
         var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
@@ -47,7 +51,7 @@ public sealed partial class MainWindow : Window
     {
         App.Sleep.Set(App.Core.Working);
         var open = App.Core.Transfers.Count(t => t.State is not (TransferState.Verified or TransferState.Paused));
-        TransfersItem.InfoBadge = open > 0 ? new InfoBadge { Value = open } : null;
+        if (open != badge) { badge = open; TransfersItem.Content = open > 0 ? $"Transfers ({open})" : "Transfers"; }
         (Pages.Content as IRefresh)?.Refresh();
     }
 

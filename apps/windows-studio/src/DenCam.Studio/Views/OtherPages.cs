@@ -125,7 +125,7 @@ public sealed partial class TransfersPage : ListPage
     readonly ProgressBar total = new() { Maximum = 1 };
     readonly StackPanel list = new() { Spacing = 6 };
     readonly Button pause;
-    readonly Dictionary<string, (TextBlock Text, ProgressBar Bar, Button Action)> rows = [];
+    readonly Dictionary<string, (Border Row, TextBlock Text, ProgressBar Bar, Button Action)> rows = [];
 
     public TransfersPage() : base("Transfers")
     {
@@ -164,13 +164,15 @@ public sealed partial class TransfersPage : ListPage
             r.Bar.Value = t.Clip.Bytes == 0 ? 0 : (double)t.Received / t.Clip.Bytes;
             r.Bar.Visibility = t.State == TransferState.Active ? Visibility.Visible : Visibility.Collapsed;
             r.Action.Content = t.State switch { TransferState.Verified => "Show in Explorer", TransferState.Paused or TransferState.Failed => "Resume", _ => "Pause" };
-            var row = (UIElement)((FrameworkElement)r.Text.Parent).Parent;
-            if (list.Children.Count <= i || list.Children[i] != row) { list.Children.Remove(row); list.Children.Insert(Math.Min(i, list.Children.Count), row); }
+            var at = list.Children.IndexOf(r.Row);
+            if (at == i) continue;
+            if (at >= 0) list.Children.RemoveAt(at);
+            list.Children.Insert(Math.Min(i, list.Children.Count), r.Row);
         }
         while (list.Children.Count > visible.Count) list.Children.RemoveAt(list.Children.Count - 1);
     }
 
-    static (TextBlock, ProgressBar, Button) Make(Transfer t)
+    static (Border, TextBlock, ProgressBar, Button) Make(Transfer t)
     {
         var text = Text("");
         var bar = new ProgressBar { Maximum = 1 };
@@ -191,8 +193,7 @@ public sealed partial class TransfersPage : ListPage
         Grid.SetRow(bar, 1);
         Grid.SetColumnSpan(bar, 2);
         foreach (var e in (UIElement[])[text, button, bar]) grid.Children.Add(e);
-        _ = new Border { Child = grid, Background = App.Brush("Panel"), CornerRadius = new(8), Padding = new(12, 8, 12, 8) };
-        return (text, bar, button);
+        return (new Border { Child = grid, Background = App.Brush("Panel"), CornerRadius = new(8), Padding = new(12, 8, 12, 8) }, text, bar, button);
     }
 }
 

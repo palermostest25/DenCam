@@ -82,7 +82,22 @@ public sealed class Studio : IAsyncDisposable
     public IReadOnlyList<Transfer> Transfers { get { lock (gate) return [.. transfers.Values]; } }
     public bool Working => Sessions.Active != null || Transfers.Any(t => t.State == TransferState.Active);
 
-    public void Log(string line) { lock (log) { log.Enqueue($"{DateTime.Now:HH:mm:ss} {line}"); while (log.Count > 1000) log.Dequeue(); } }
+    /// <summary>Kept in memory for the Diagnostics page and in studio.log, so the reason for a crash survives it.</summary>
+    public void Log(string line)
+    {
+        lock (log)
+        {
+            log.Enqueue($"{DateTime.Now:HH:mm:ss} {line}");
+            while (log.Count > 1000) log.Dequeue();
+            try
+            {
+                var file = P("studio.log");
+                if (new FileInfo(file) is { Exists: true, Length: > 2_000_000 }) File.Move(file, P("studio.old.log"), true);
+                File.AppendAllText(file, $"{DateTime.Now:s} {line}{Environment.NewLine}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
     public IReadOnlyList<string> LogLines { get { lock (log) return [.. log]; } }
 
     // ---- server ----------------------------------------------------------------------

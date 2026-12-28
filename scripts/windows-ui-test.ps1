@@ -87,7 +87,15 @@ try {
     Press (Find "AutomationIdProperty" "NavDiagnostics"); Shot "9-diagnostics"
     Write-Host "PASS"
 }
-catch { try { Shot "failure" } catch {}; throw }
+catch {
+    $problem = $_
+    try { Shot "failure" } catch {}
+    Write-Host "Studio exited: $($studio.HasExited) $(if ($studio.HasExited) { '0x{0:X}' -f $studio.ExitCode })"
+    Get-Content "$work\studio\studio.log" -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+    Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProviderName -in ".NET Runtime", "Application Error", "Windows Error Reporting" } | ForEach-Object { Write-Host $_.Message }
+    throw $problem
+}
 finally {
     if ($sim -and -not $sim.HasExited) { $sim.Kill() }
     if (-not $studio.HasExited) { $studio.Kill() }
