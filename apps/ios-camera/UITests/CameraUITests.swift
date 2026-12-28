@@ -66,7 +66,7 @@ final class CameraUITests: XCTestCase {
         XCTAssert(copied.waitForExistence(timeout: 60))
         shot("9-recordings")
         tap(app.buttons["Save to Files"])
-        Thread.sleep(forTimeInterval: 3)
+        Thread.sleep(forTimeInterval: 12)
         shot("10-export")
     }
 }

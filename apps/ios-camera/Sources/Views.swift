@@ -264,7 +264,7 @@ struct StandMode: View {
                 Text(recording ? "REC " + Readable.clock(Double(c.elapsedMs)) : c.state.label).font(.system(size: 38, weight: .bold, design: .monospaced)).minimumScaleFactor(0.5).lineLimit(1).foregroundStyle(c.state.tint)
             }
             if let m = c.error?.message ?? c.issues.first?.message { Text(m).foregroundStyle(Ink.warn).multilineTextAlignment(.center) }
-            Note("\(c.facts.batteryPercent.map(String.init) ?? "?") %   \(Readable.size(Double(c.freeBytes))) free")
+            Note("\(c.facts.batteryPercent.map { "\($0) %" } ?? "Battery unknown")   \(Readable.size(Double(c.freeBytes))) free")
             if progress > 0 { ProgressView(value: min(1, progress)).tint(Ink.rec).frame(maxWidth: 240).padding(.top, 32) } else { Note(action).padding(.top, 32) }
         }
         .padding(24)

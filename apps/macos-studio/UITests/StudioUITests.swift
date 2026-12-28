@@ -44,8 +44,8 @@ final class StudioUITests: XCTestCase {
         answerLocalNetworkQuestion(10)
         for i in 1...4 {
             press("AddCamera")
+            if i == 1 { text("This code works once"); shot("2-pairing") }
             press("CopyPairLink")
-            if i == 1 { shot("2-pairing") }
             text("is paired")
             press("ClosePairing")
         }

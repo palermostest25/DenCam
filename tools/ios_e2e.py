@@ -106,7 +106,10 @@ async def main():
     assert res and res["ok"], (ack, res)
     await asyncio.sleep(6)
     simctl("launch", udid, "com.apple.mobilesafari")
-    await asyncio.sleep(5)
+    await asyncio.sleep(8)
+    simctl("io", udid, "screenshot", str(out / "11-other-app.png"))
+    data = pathlib.Path(simctl("get_app_container", udid, APP, "data").strip())
+    print("phone log:", *(data / "Library/Application Support/dencam.log").read_text().splitlines()[-12:], sep="\n  ")
     link = await relaunch(link)
     await link.wait(lambda c: sid in c.manifests, 10, "manifest")
     m = link.manifests[sid]

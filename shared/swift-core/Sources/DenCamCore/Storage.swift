@@ -64,6 +64,24 @@ public enum Storage {
 }
 
 /// A playable file has non-empty moov and mdat boxes and its boxes fill the file exactly.
+/// A small text log on disk, so the reason for a crash or a lost take survives it. Rotates at 2 MB.
+public enum LogFile {
+    public static func append(_ line: String, to file: URL) {
+        let fm = FileManager.default, old = file.deletingPathExtension().appendingPathExtension("old.log")
+        if Storage.size(file) > 2_000_000 { try? fm.removeItem(at: old); try? fm.moveItem(at: file, to: old) }
+        if !Storage.exists(file) { try? fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true); fm.createFile(atPath: file.path, contents: nil) }
+        guard let f = try? FileHandle(forWritingTo: file) else { return }
+        _ = try? f.seekToEnd()
+        try? f.write(contentsOf: Data("\(Date().ISO8601Format()) \(line)\n".utf8))
+        try? f.close()
+    }
+    public static func tail(_ file: URL, _ count: Int) -> [String] {
+        guard let f = try? FileHandle(forReadingFrom: file), let end = try? f.seekToEnd() else { return [] }
+        try? f.seek(toOffset: end > 60_000 ? end - 60_000 : 0)
+        return String(decoding: (try? f.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n").suffix(count).map(String.init)
+    }
+}
+
 public enum MP4 {
     public static func isComplete(_ url: URL) -> Bool {
         guard let f = try? FileHandle(forReadingFrom: url), let length = try? f.seekToEnd() else { return false }

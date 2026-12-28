@@ -96,6 +96,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         settings = Self.load(CameraSettings.self, "settings", defaults) ?? { var s = CameraSettings(); s.name = facts.info.model.components(separatedBy: " (")[0]; return s }()
         studio = Self.load(PairedStudio.self, "studio", defaults)
         store = SessionStore(root: root, probe: MediaFile.probe)
+        logLines = LogFile.tail(root.deletingLastPathComponent().appendingPathComponent("dencam.log"), 200)
         client = StudioClient(identity: identity, info: facts.info)
         if let s = store.all.first, s.state == .interrupted, s.id != defaults.string(forKey: "seenInterrupted") {
             log("Previous recording \"\(s.name)\" was interrupted; \(s.clips.count) segments are safe")
@@ -128,7 +129,9 @@ public struct CameraSettings: Codable, Equatable, Sendable {
 
     /// iOS stops the camera as soon as the app is off screen. End the take ourselves so the last segment is finished properly.
     public func leftScreen() {
+        guard visible else { return }
         visible = false
+        log("DenCam left the screen while \(state.rawValue)")
         if state == .startPending || state == .recording {
             let release = facts.finishInBackground()
             interrupt(Issue("APP_BACKGROUNDED", "DenCam left the screen, so iOS stopped the camera. Finished segments are safe."))
@@ -226,6 +229,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
 
     private func openPipeline() async {
         guard !state.busy else { return }
+        // Off screen iOS refuses the camera. It opens again when DenCam returns.
+        guard visible else { closeSource(); if state == .ready { move(.preview) }; return publish() }
         reopenAt = 0
         closeSource()
         if state == .ready { move(.preview) }
@@ -556,7 +561,9 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     public func log(_ line: String) {
         logLines.append("\(Date().formatted(date: .omitted, time: .standard)) \(line)")
         if logLines.count > 300 { logLines.removeFirst() }
+        LogFile.append(line, to: logFile)
     }
+    private var logFile: URL { mediaRoot.deletingLastPathComponent().appendingPathComponent("dencam.log") }
     public func learned(hosts: [String], port: UInt16) {
         guard var s = studio else { return }
         (s.hosts, s.port) = (Array(hosts.prefix(8)), port)

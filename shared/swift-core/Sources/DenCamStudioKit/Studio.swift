@@ -87,14 +87,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public func log(_ line: String) {
         logLines.append("\(Self.clockFormat.string(from: Date())) \(line)")
         if logLines.count > 1000 { logLines.removeFirst(logLines.count - 1000) }
-        // Also on disk, so the reason for a crash survives it.
-        let file = data.appendingPathComponent("studio.log"), old = data.appendingPathComponent("studio.old.log")
-        if Storage.size(file) > 2_000_000 { try? FileManager.default.removeItem(at: old); try? FileManager.default.moveItem(at: file, to: old) }
-        if !Storage.exists(file) { try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: true); FileManager.default.createFile(atPath: file.path, contents: nil) }
-        guard let f = try? FileHandle(forWritingTo: file) else { return }
-        _ = try? f.seekToEnd()
-        try? f.write(contentsOf: Data("\(Date().ISO8601Format()) \(line)\n".utf8))
-        try? f.close()
+        LogFile.append(line, to: data.appendingPathComponent("studio.log"))
     }
 
     private func save<T: Encodable>(_ v: T, _ name: String) {

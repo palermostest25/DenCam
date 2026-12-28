@@ -46,7 +46,16 @@ let signedUntil: Date? = {
     private(set) var problem: String?
     var offer: PairOffer?
 
-    init() { open() }
+    init() {
+        open()
+        // UIKit reports these at once and in order. A call banner or Control Center only makes the app inactive and leaves
+        // the camera running; just the background takes it away.
+        for (name, shown) in [(UIApplication.didBecomeActiveNotification, true), (UIApplication.didEnterBackgroundNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { if shown { self?.camera?.setVisible(true) } else { self?.camera?.leftScreen() } }
+            }
+        }
+    }
 
     func open() {
         do {
@@ -72,7 +81,6 @@ let signedUntil: Date? = {
 
 @main struct CameraApp: App {
     @State private var model = AppModel()
-    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
@@ -82,17 +90,13 @@ let signedUntil: Date? = {
                     VStack(spacing: 14) {
                         Text("DenCam could not open its identity").font(.title2.weight(.semibold))
                         Text(model.problem ?? "").foregroundStyle(Ink.muted)
-                        Button("Try again") { model.open() }.buttonStyle(.borderedProminent)
+                        Button("Try again") { model.open(); model.camera?.setVisible(true) }.buttonStyle(.borderedProminent)
                     }.multilineTextAlignment(.center).padding(24)
                 }
             }
             .preferredColorScheme(.dark)
             .tint(Ink.text)
             .onOpenURL { model.offer = PairOffer($0.absoluteString) }
-            .onChange(of: phase, initial: true) { _, p in
-                // A call banner or Control Center makes the app inactive but keeps the camera; only the background takes it away.
-                if p == .active { model.camera?.setVisible(true) } else if p == .background { model.camera?.leftScreen() }
-            }
         }
     }
 }
