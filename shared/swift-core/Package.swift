@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "DenCamCore", targets: ["DenCamCore"]),
         .library(name: "DenCamStudioKit", targets: ["DenCamStudioKit"]),
+        .library(name: "DenCamCameraKit", targets: ["DenCamCameraKit"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.4.0"),
@@ -17,6 +18,8 @@ let package = Package(
     targets: [
         .target(name: "DenCamCore", dependencies: [crypto]),
         .target(name: "DenCamStudioKit", dependencies: ["DenCamCore", .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.macOS]))]),
+        .target(name: "DenCamCameraKit", dependencies: ["DenCamCore"]),
+        .testTarget(name: "DenCamCameraKitTests", dependencies: ["DenCamCameraKit", "DenCamStudioKit", "DenCamCore"]),
         .testTarget(name: "DenCamCoreTests", dependencies: ["DenCamCore", crypto]),
         .testTarget(name: "DenCamStudioKitTests", dependencies: ["DenCamStudioKit", "DenCamCore"]),
     ],

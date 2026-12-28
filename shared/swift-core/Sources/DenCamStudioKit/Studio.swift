@@ -71,8 +71,11 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
 
     public func shutDown() {
         ticker?.cancel()
-        for c in cameras { c.control?.close() }
+        dropConnections()
     }
+
+    /// Cameras reconnect by themselves. Used on wake from sleep, when old sockets look alive but are not.
+    public func dropConnections() { for c in cameras { c.control?.close() } }
 
     public var activeSession: SessionRecord? { sessions.values.first { $0.active } }
     public var sessionList: [SessionRecord] { sessions.values.sorted { $0.started > $1.started } }

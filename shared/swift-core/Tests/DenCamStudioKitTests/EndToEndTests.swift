@@ -133,7 +133,7 @@ final class EndToEndTests: XCTestCase {
         let rig = try await Rig(), fm = FileManager.default
         defer { rig.close() }
         // A real volume, because a bookmark follows a folder that is merely renamed.
-        let image = rig.dir.appendingPathComponent("ssd.dmg").path, volume = "DenCamTest\(Int.random(in: 1000...9999))"
+        let image = rig.dir.appendingPathComponent("ssd.dmg").path, volume = "DC\(Int.random(in: 100_000...999_999))"
         func hdiutil(_ args: String...) throws { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil"); p.arguments = args; p.standardOutput = FileHandle.nullDevice; try p.run(); p.waitUntilExit(); XCTAssertEqual(p.terminationStatus, 0, args.joined(separator: " ")) }
         try hdiutil("create", "-size", "3g", "-fs", "ExFAT", "-volname", volume, "-type", "SPARSE", "-ov", image)
         try hdiutil("attach", image + ".sparseimage", "-nobrowse")

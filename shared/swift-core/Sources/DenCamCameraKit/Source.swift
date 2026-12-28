@@ -1,0 +1,93 @@
+#if canImport(AVFoundation)
+import AVFoundation
+import CoreImage
+import DenCamCore
+
+public struct Lens: Sendable, Equatable, Identifiable {
+    public struct Format: Sendable, Equatable { public let width: Int, height: Int, fps: [Int], codecs: [String]
+        public init(width: Int, height: Int, fps: [Int], codecs: [String]) { self.width = width; self.height = height; self.fps = fps; self.codecs = codecs }
+    }
+    public let id: String, name: String, front: Bool, minZoom: Double, maxZoom: Double, formats: [Format]
+    public init(id: String, name: String, front: Bool, minZoom: Double, maxZoom: Double, formats: [Format]) { self.id = id; self.name = name; self.front = front; self.minZoom = minZoom; self.maxZoom = maxZoom; self.formats = formats }
+
+    public func supports(_ f: VideoFormat) -> Bool { options.contains { ($0.width, $0.height, $0.fps, $0.codec) == (f.width, f.height, f.fps, f.codec) } }
+    /// Every usable combination. H.264 above 4K30 exceeds what phones encode reliably, so it is never offered.
+    public var options: [VideoFormat] {
+        formats.flatMap { f in f.fps.flatMap { r in f.codecs.filter { !($0 == "h264" && f.height >= 2160 && r > 30) }.map { VideoFormat(width: f.width, height: f.height, fps: r, codec: $0, bitrate: VideoFormat.bitrate(width: f.width, height: f.height, fps: r, codec: $0)) } } }
+    }
+    var json: JSON {
+        ["id": JSON(id), "name": JSON(name), "facing": front ? "front" : "back", "minZoom": JSON(minZoom), "maxZoom": JSON(maxZoom),
+         "formats": .array(formats.map { ["width": JSON($0.width), "height": JSON($0.height), "fps": .array($0.fps.map { JSON($0) }), "codecs": .array($0.codecs.map { JSON($0) })] })]
+    }
+}
+
+public struct Controls: Sendable, Equatable {
+    public enum Focus: String, Sendable { case auto, locked, point }
+    public var zoom = 1.0, exposureLocked = false, ev = 0.0, focus = Focus.auto, focusX = 0.5, focusY = 0.5, whiteBalance = "auto"
+}
+
+public struct ControlSupport: Sendable, Equatable {
+    public var focusPoint = false, focusLock = false, exposureLock = false, evMin = 0.0, evMax = 0.0, whiteBalance: [String] = []
+    public init() {}
+}
+
+public enum SourceEvent: Sendable {
+    /// Capture cannot continue: camera taken, app in the background, media services reset.
+    case lost(String, String)
+    case restored
+    case dropped
+}
+
+/// Where frames come from. `VideoCapture` is the phone's camera; `SyntheticSource` exists only for tests and simulators.
+@MainActor public protocol CaptureSource: AnyObject {
+    nonisolated var queue: DispatchQueue { get }
+    var simulated: Bool { get }
+    var lenses: [Lens] { get }
+    var support: ControlSupport { get }
+    /// Degrees clockwise that turn the delivered picture upright for how the phone is held now.
+    var rotation: Int { get }
+    /// Called on `queue` with host-clock timestamps.
+    nonisolated func setHandlers(video: (@Sendable (CMSampleBuffer) -> Void)?, audio: (@Sendable (CMSampleBuffer) -> Void)?)
+    var onEvent: ((SourceEvent) -> Void)? { get set }
+    func open(_ lens: Lens, _ format: VideoFormat, audio: Bool, _ controls: Controls) async throws
+    func apply(_ controls: Controls)
+    func close()
+}
+
+public struct PreviewFrame: Sendable { public let jpeg: Data, width: Int, height: Int, monoMs: Int64 }
+
+/// Makes small JPEGs from recorded frames on its own queue. A frame that arrives while one is being made is skipped.
+public final class PreviewEncoder: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "dencam.preview", qos: .utility), context = CIContext(options: [.cacheIntermediates: false])
+    private let lock = NSLock(), color = CGColorSpace(name: CGColorSpace.sRGB)!
+    private var busy = false, last = CMTime.invalid
+    private var interval = 0.4, width = 480.0
+    public var onFrame: (@Sendable (PreviewFrame) -> Void)?
+
+    public func configure(intervalMs: Int, width: Int) { lock.lock(); interval = Double(intervalMs) / 1000; self.width = Double(width); lock.unlock() }
+
+    public func offer(_ sample: CMSampleBuffer) {
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        lock.lock()
+        let take = interval > 0 && !busy && (!last.isValid || pts < last || (pts - last).seconds >= interval - 0.005), width = width
+        if take { busy = true; last = pts }
+        lock.unlock()
+        guard take, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+        // Draws from the camera's own buffer; holding one briefly does not starve capture.
+        nonisolated(unsafe) let image = CIImage(cvPixelBuffer: pixels)
+        queue.async { [self] in
+            let scale = min(1, width / image.extent.width), small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let jpeg = context.jpegRepresentation(of: small, colorSpace: color, options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.55])
+            lock.lock(); busy = false; lock.unlock()
+            if let jpeg { onFrame?(PreviewFrame(jpeg: jpeg, width: Int(small.extent.width), height: Int(small.extent.height), monoMs: Mono.ms(pts))) }
+        }
+    }
+}
+
+/// The phone clock used in the protocol: host time, the same clock that stamps camera frames.
+public enum Mono {
+    public static var now: Int64 { ms(CMClockGetTime(CMClockGetHostTimeClock())) }
+    public static func ms(_ t: CMTime) -> Int64 { t.isValid ? Int64((t.seconds * 1000).rounded()) : 0 }
+    public static func time(_ ms: Int64) -> CMTime { CMTime(value: ms, timescale: 1000) }
+}
+#endif

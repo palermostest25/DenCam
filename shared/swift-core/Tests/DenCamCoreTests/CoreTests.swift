@@ -100,6 +100,8 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(c.sha256, DenCam.sha256(data))
             try data.write(to: dir.appendingPathComponent("000002.partial"))               // closed, but the process died before the journal line
             try data.dropLast(400).write(to: dir.appendingPathComponent("000003.partial"))  // cut off mid-write
+            for n in 1...3 { try store.segmentOpened(s.id, seq: n) }
+            try Data(count: 36).write(to: dir.appendingPathComponent("000004.partial"))     // opened ahead of time, never used
             try Storage.append(Data("{\"e\":\"CLI".utf8), to: dir.appendingPathComponent(SessionStore.journal))
         }
         for _ in 0..<2 { // the second launch must not change anything
@@ -108,6 +110,7 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(again.clips.map(\.seq), [1, 2])
             XCTAssertEqual(again.clips.map(\.recovered), [false, true])
             XCTAssertEqual(again.corrupt.map(\.file), ["000003.corrupt"])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(s.id).path).sorted(), ["000001.mp4", "000002.mp4", "000003.corrupt", SessionStore.journal])
         }
     }
 

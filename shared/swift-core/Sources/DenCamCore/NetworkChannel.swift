@@ -42,6 +42,18 @@ public final class NetworkChannel: FrameChannel, @unchecked Sendable {
         }
     }
 
+    /// Queues a small message in order and returns at once. A peer that stops reading is disconnected.
+    public func post(_ frame: Frame) {
+        guard backlog.add(1) < 512 else { return close() }
+        connection.send(content: frame.encoded(), completion: .contentProcessed { [self] e in _ = backlog.add(-1); if e != nil { close() } })
+    }
+    private let backlog = Counter()
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func add(_ d: Int) -> Int { lock.lock(); defer { lock.unlock() }; n += d; return n }
+    }
+
     public func receive(timeout: TimeInterval?) async throws -> Frame {
         try await Self.limit(timeout, onTimeout: { self.close() }) {
             let (h, b) = try Frame.lengths(try await self.exactly(8), self.limits)

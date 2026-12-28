@@ -12,6 +12,7 @@ public struct CameraSession: Equatable, Sendable, Identifiable {
     public internal(set) var corrupt: [CorruptFile] = []
     public internal(set) var verified: Set<String> = []
     public internal(set) var deleted: Set<String> = []
+    var opened: Set<Int> = []
 
     public init(id: String, name: String, studioId: String, startedUtcMs: Int64, requestedStartMonoMs: Int64?, format: VideoFormat, rotation: Int) {
         self.id = id; self.name = name; self.studioId = studioId; self.startedUtcMs = startedUtcMs
@@ -117,6 +118,7 @@ public final class SessionStore: @unchecked Sendable {
     private static func apply(_ s: CameraSession, _ e: JSON) -> CameraSession {
         var s = s
         switch e["e"].string {
+        case "SEGMENT_OPEN": if let n = e["seq"].int { s.opened.insert(Int(n)) }
         case "FIRST_SAMPLE": s.firstSampleMonoMs = e["mono"].int; s.state = .recording
         case "STATE": if let v = e["state"].string.flatMap(RecState.init) { s.state = v }
         case "CLIP": if let c = Clip(e["clip"]) { s.clips = (s.clips + [c]).sorted { $0.seq < $1.seq } }
@@ -137,6 +139,8 @@ public final class SessionStore: @unchecked Sendable {
         for f in files {
             let name = f.lastPathComponent
             guard ["mp4", "partial", "corrupt"].contains(f.pathExtension), let seq = Int(name.prefix(6)), name.count == 7 + f.pathExtension.count, !known.contains(name) else { continue }
+            // The recorder keeps one file open ahead of time. Unused, it holds no media and is not a loss.
+            if f.pathExtension == "partial", !s.opened.contains(seq), s.opened.contains(seq - 1), Storage.size(f) < 4096 { try? FileManager.default.removeItem(at: f); continue }
             let target = dir.appendingPathComponent(Clip.name(seq))
             guard !known.contains(target.lastPathComponent), MP4.isComplete(f), let found = probe(f) else {
                 let bad = dir.appendingPathComponent(Clip.name(seq, "corrupt"))

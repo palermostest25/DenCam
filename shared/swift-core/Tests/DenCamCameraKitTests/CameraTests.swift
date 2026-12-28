@@ -1,0 +1,177 @@
+#if os(macOS)
+import AVFoundation
+@testable import DenCamCameraKit
+import DenCamCore
+import DenCamStudioKit
+import XCTest
+
+@MainActor private final class TestFacts: DeviceFacts {
+    let info = DeviceInfo(model: "Test phone", osVersion: "0", appVersion: "1", simulated: true)
+    var batteryPercent: Int? = 80, charging: Bool? = false, lowPower = false, cameraAllowed = true, microphoneAllowed = true
+    func finishInBackground() -> () -> Void { {} }
+}
+
+/// The real camera controller, recorder and network client against the real Studio over TLS. Only the picture is drawn.
+final class CameraTests: XCTestCase {
+    @MainActor private final class Rig {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dencam-\(UUID().uuidString)"), label = "DenCam camera test \(UUID().uuidString)"
+        let studio: Studio, server: StudioServer, source = SyntheticSource(), defaults = UserDefaults(suiteName: "dencam-\(UUID().uuidString)")!, identity = DeviceIdentity()
+        var phone: CameraController
+
+        init(segment: Double = 2) async throws {
+            let id = try StudioIdentity.load(label: label)
+            studio = Studio(data: dir.appendingPathComponent("studio"), fingerprint: id.fingerprint)
+            studio.settings.port = 0
+            studio.startTicking()
+            server = StudioServer(studio: studio, identity: id)
+            server.start()
+            let ssd = dir.appendingPathComponent("ssd")
+            try FileManager.default.createDirectory(at: ssd, withIntermediateDirectories: true)
+            try await studio.chooseDestination(ssd)
+            phone = CameraController(root: dir.appendingPathComponent("phone"), defaults: defaults, identity: identity, facts: TestFacts(), source: source)
+            phone.update { $0.segmentSeconds = segment; $0.onboarded = true }
+            try await until("listening") { self.studio.port != 0 }
+        }
+
+        func pair() async throws {
+            phone.setVisible(true)
+            try await phone.pair(PairOffer(studio.pairing.create(hosts: ["127.0.0.1"], port: studio.port, fingerprint: studio.fingerprint, name: "Test").uri)!)
+            try await until("paired and ready") { self.camera?.recState == .ready && self.camera?.clock != nil && self.camera?.health != nil }
+        }
+        var camera: Camera? { studio.cameras.first { $0.connected } }
+
+        func until(_ what: String, _ seconds: Double = 20, _ done: () -> Bool) async throws {
+            let end = Date() + seconds
+            while !done() {
+                if Date() > end { throw ProtocolError("TIMEOUT", "\(what)\nPHONE \(phone.state) \(phone.error?.message ?? "")\n\(phone.logLines.joined(separator: "\n"))\nSTUDIO\n\(studio.logLines.joined(separator: "\n"))") }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func close() { phone.shutDown(); server.stop(); studio.shutDown(); StudioIdentity.remove(label: label) }
+    }
+
+    /// Reads a file back completely: decoded frames, their times, and audio length.
+    private func inspect(_ url: URL) async throws -> (times: [Double], audio: Double, duration: Double, size: CGSize) {
+        let asset = AVURLAsset(url: url), reader = try AVAssetReader(asset: asset)
+        let v = try await asset.loadTracks(withMediaType: .video)[0], a = try await asset.loadTracks(withMediaType: .audio).first
+        let out = AVAssetReaderTrackOutput(track: v, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+        reader.add(out)
+        XCTAssertTrue(reader.startReading())
+        var times: [Double] = []
+        while let s = out.copyNextSampleBuffer() { if CMSampleBufferGetNumSamples(s) > 0 { times.append(CMSampleBufferGetPresentationTimeStamp(s).seconds) } }
+        XCTAssertEqual(reader.status, .completed, "\(reader.error?.localizedDescription ?? "")")
+        let audio = try await a?.load(.timeRange).duration.seconds ?? 0
+        return (times, audio, try await asset.load(.duration).seconds, try await v.load(.naturalSize))
+    }
+
+    @MainActor func testSegmentsAreContiguousPlayableAndCopiedVerified() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.pair()
+        let camera = rig.camera!
+        XCTAssertTrue(camera.simulated)
+        try await rig.until("preview") { camera.preview != nil }
+        let s = await rig.studio.record("Take", [camera])
+        XCTAssertTrue(s.cameras[0].started, s.cameras[0].startMessage)
+        XCTAssertTrue((-5...60).contains(s.cameras[0].startOffsetMs ?? 999), "first frame \(s.cameras[0].startOffsetMs ?? 999) ms from target")
+        XCTAssertEqual(rig.phone.state, .recording)
+
+        // Studio disappears mid-take; the phone must not notice in its recording.
+        rig.server.stop()
+        rig.studio.dropConnections()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(rig.phone.state, .recording)
+        rig.server.start()
+        try await rig.until("reconnected") { rig.camera?.recState == .recording }
+        try await Task.sleep(for: .seconds(2))
+        let samples = rig.phone.stats
+        let end = await rig.studio.stop()
+        XCTAssertEqual(end?.cameras[0].stopMessage, "")
+        XCTAssertEqual(end?.active, false)
+        XCTAssertEqual(samples.dropped, 0)
+
+        try await rig.until("verified", 40) { !rig.studio.transfers.isEmpty && rig.studio.transfers.values.allSatisfy { $0.state == .verified } }
+        let clips = rig.studio.sessions[s.id]!.cameras[0].clips
+        XCTAssertGreaterThanOrEqual(clips.count, 4)
+        XCTAssertEqual(clips.map(\.seq), Array(1...clips.count))
+        for (i, c) in clips.enumerated() {
+            let f = try await inspect(URL(fileURLWithPath: rig.studio.transfers[c.clipId]!.path!))
+            XCTAssertEqual(Int64(f.times.count), c.frames, "segment \(c.seq)")
+            XCTAssertEqual(f.size, CGSize(width: 1920, height: 1080))
+            for (a, b) in zip(f.times, f.times.dropFirst()) { XCTAssertEqual(b - a, 1 / 30, accuracy: 0.004, "segment \(c.seq)") }
+            XCTAssertEqual(f.duration, Double(c.durationMs) / 1000, accuracy: 0.05)
+            XCTAssertEqual(f.audio, f.duration, accuracy: 0.08, "audio of segment \(c.seq)")
+            if i > 0 { // no missing frame between files
+                XCTAssertEqual(c.gapBeforeUs, 0)
+                XCTAssertEqual(Double(clips[i - 1].startPtsUs + clips[i - 1].durationMs * 1000), Double(c.startPtsUs), accuracy: 1000)
+            }
+        }
+        try await rig.until("receipts") { rig.phone.sessions[0].verified.count == clips.count }
+        let deleted = await rig.studio.deleteVerified(camera, s.id)
+        XCTAssertTrue(deleted.ok, deleted.message ?? "")
+        XCTAssertTrue(rig.phone.sessions[0].present.isEmpty)
+    }
+
+    @MainActor func testLeavingTheScreenEndsTheTakeHonestly() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.pair()
+        let camera = rig.camera!, s = await rig.studio.record("Background", [camera])
+        XCTAssertTrue(s.cameras[0].started)
+        try await Task.sleep(for: .seconds(3))
+        rig.phone.leftScreen()
+        rig.source.close()
+        try await rig.until("interrupted") { camera.recState == .interrupted }
+        try await rig.until("alert") { rig.studio.alerts.active.contains { $0.key.hasSuffix("/state") && $0.severity == .critical } }
+        XCTAssertTrue(rig.phone.sessions[0].corrupt.isEmpty)
+        XCTAssertGreaterThanOrEqual(rig.phone.sessions[0].clips.count, 1)
+        rig.phone.setVisible(true)
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(rig.phone.state.busy, "must not resume by itself")
+        let stop = await rig.studio.stop()
+        XCTAssertNotEqual(stop?.cameras[0].stopMessage, "")
+        XCTAssertEqual(stop?.active, false)
+    }
+
+    @MainActor func testCommandsAreIdempotentAndRefusalsAreClear() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.pair()
+        let camera = rig.camera!
+        func run(_ a: String, _ args: JSON = [:], _ sid: String? = nil) async -> String? { let o = await rig.studio.command(camera, a, args, session: sid); return o.ok ? "ok" : o.code }
+        let sid = UUID().uuidString.lowercased()
+        var results: [String?] = []
+        results.append(await run("SET_FORMAT", ["width": 999, "height": 1, "fps": 30, "codec": "h264", "bitrate": 1, "audio": true]))
+        results.append(await run("SET_FORMAT", ["width": 1280, "height": 720, "fps": 60, "codec": "hevc", "bitrate": 8_000_000, "audio": false]))
+        XCTAssertEqual(results, ["UNSUPPORTED", "ok"])
+        try await rig.until("ready again") { camera.recState == .ready }
+        results = [await run("STOP", [:], sid), await run("START_AT", ["sessionName": "A"], sid), await run("START_AT", ["sessionName": "A"], sid)]
+        results.append(await run("START_AT", ["sessionName": "B"], UUID().uuidString.lowercased()))
+        results.append(await run("STOP", [:], UUID().uuidString.lowercased()))
+        results.append(await run("SET_ORIENTATION", ["degrees": 90], nil))
+        try await Task.sleep(for: .seconds(1))
+        results.append(await run("STOP", [:], sid))
+        results.append(await run("STOP", [:], sid))
+        results.append(await run("START_AT", ["sessionName": "A"], sid))
+        XCTAssertEqual(results, ["WRONG_SESSION", "ok", "ok", "SESSION_ACTIVE", "WRONG_SESSION", "RECORDING", "ok", "ok", "SESSION_CLOSED"])
+        let clip = rig.phone.sessions[0].clips[0], f = try await inspect(rig.phone.file(rig.phone.sessions[0], clip))
+        XCTAssertEqual(f.size, CGSize(width: 1280, height: 720))
+        XCTAssertEqual(clip.codec, "hevc")
+        XCTAssertEqual(f.audio, 0)
+        results = [await run("DELETE_VERIFIED", ["clipIds": [JSON(clip.clipId)]], sid)]
+        XCTAssertNotNil(results[0]) // verified or not depends on how fast the copy was; the file rule is covered in CoreTests
+    }
+
+    @MainActor func testManualPairingShowsTheCertificateBeforeSendingTheCode() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        let offer = rig.studio.pairing.create(hosts: ["127.0.0.1"], port: rig.studio.port, fingerprint: rig.studio.fingerprint, name: "Test")
+        let seen = try await rig.phone.client.fingerprint(host: "127.0.0.1", port: rig.studio.port)
+        XCTAssertEqual(seen, rig.studio.fingerprint)
+        do { try await rig.phone.pair(hosts: ["127.0.0.1"], port: rig.studio.port, fingerprint: String(repeating: "0", count: 64), name: "x", secret: ["code": JSON(offer.code)]); XCTFail("a wrong pin must not connect") } catch {}
+        XCTAssertNotNil(rig.studio.pairing.current, "the code was not used up")
+        try await rig.phone.pair(hosts: ["127.0.0.1"], port: rig.studio.port, fingerprint: seen, name: "Test", secret: ["code": JSON(offer.code)])
+        try await rig.until("connected") { rig.camera != nil }
+    }
+}
+#endif
