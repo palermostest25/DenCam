@@ -1,5 +1,6 @@
 #if os(macOS)
 import AVFoundation
+import CoreImage
 @testable import DenCamCameraKit
 import DenCamCore
 import DenCamStudioKit
@@ -62,6 +63,26 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(reader.status, .completed, "\(reader.error?.localizedDescription ?? "")")
         let audio = try await a?.load(.timeRange).duration.seconds ?? 0
         return (times, audio, try await asset.load(.duration).seconds, try await v.load(.naturalSize))
+    }
+
+    func testPairingCodeIsReadFromACameraFrame() throws {
+        let link = PairOffer(hosts: ["192.168.1.20", "10.0.0.5"], port: 47800, fingerprint: String(repeating: "ab", count: 32), token: String(repeating: "0f", count: 16), name: "Booth Mac").uri
+        let filter = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(link.utf8), "inputCorrectionLevel": "M"])!
+        // A code that fills a third of a 1080p frame, slightly rotated, on grey: roughly a phone held at a laptop.
+        let code = filter.outputImage!, scale = 420 / code.extent.width
+        let image = code.transformed(by: CGAffineTransform(scaleX: scale, y: scale).concatenating(CGAffineTransform(rotationAngle: 0.15)).concatenating(CGAffineTransform(translationX: 800, y: 300)))
+            .composited(over: CIImage(color: CIColor(red: 0.4, green: 0.4, blue: 0.4)).cropped(to: CGRect(x: 0, y: 0, width: 1920, height: 1080)))
+        var pixels: CVPixelBuffer?, format: CMVideoFormatDescription?, sample: CMSampleBuffer?
+        CVPixelBufferCreate(nil, 1920, 1080, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixels)
+        CIContext().render(image, to: pixels!)
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels!, formatDescriptionOut: &format)
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixels!, formatDescription: format!, sampleTiming: &timing, sampleBufferOut: &sample)
+        let reader = CodeReader(), read = expectation(description: "read")
+        reader.offer(sample!) // closed scanner: ignored
+        reader.onCode { text in if PairOffer(text)?.hosts.count == 2 { read.fulfill() } }
+        reader.offer(sample!)
+        wait(for: [read], timeout: 20)
     }
 
     @MainActor func testSegmentsAreContiguousPlayableAndCopiedVerified() async throws {
