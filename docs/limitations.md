@@ -10,7 +10,7 @@
 
 ## By design or by platform
 
-- **iPhone:** iOS stops the camera when DenCam is not on screen: lock, call, app switch. DenCam finishes the current file and reports it, but no app can continue. After a restart you must unlock the phone and open DenCam.
+- **iPhone:** iOS stops the camera when DenCam is not on screen: lock, call, app switch. DenCam closes the current file the moment the switch begins and reports it, but no app can continue. The last second or so may only be finished when you return to DenCam, and is lost if iOS ends the app before that. After a restart you must unlock the phone and open DenCam.
 - **Android:** after a restart you must unlock and open DenCam. Recording continues with the screen dimmed, and through a short app switch thanks to a foreground service, but some manufacturers may still stop it.
 - **Sync** is software sync. Cameras start within some tens of milliseconds of each other and each phone's clock drifts slightly. It is not genlock and not frame accurate. Align with the DJ audio; check long sets at the end too.
 - Exposure to 5 GHz crowds, isolation and captive portals is outside DenCam's control. Bring your own router.

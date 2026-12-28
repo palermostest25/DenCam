@@ -112,11 +112,12 @@ async def main():
     await asyncio.sleep(6)
     data = pathlib.Path(simctl("get_app_container", udid, APP, "data").strip())
     print("phone log:", *(data / "Library/Application Support/dencam.log").read_text().splitlines()[-12:], sep="\n  ")
-    link = await relaunch(link)
+    link = await fresh_link(studio, link)
+    await link.wait_state("INTERRUPTED")  # it never resumes by itself
     await link.wait(lambda c: sid in c.manifests, 10, "manifest")
     m = link.manifests[sid]
     print(m["state"], len(m["clips"]), "clips,", m["corrupt"])
-    assert m["state"] == "INTERRUPTED" and len(m["clips"]) >= 2 and not m["corrupt"], "the last segment must be finished in the background"
+    assert m["state"] == "INTERRUPTED" and len(m["clips"]) >= 2 and not m["corrupt"], "everything recorded up to the switch must be saved"
     await check_media(studio, link, sid)
     print("\nPASS")
 
