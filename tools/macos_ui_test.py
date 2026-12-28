@@ -2,7 +2,9 @@
 
 The test clicks "Copy link"; this script hands every new link to the simulator, as a phone's scanner would.
 """
-import json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, uuid
+import os, pathlib, subprocess, sys, tempfile, threading, time, uuid
+
+from xcresult import collect
 
 app, out = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2])
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -28,11 +30,5 @@ result = work / "result.xcresult"
 code = subprocess.run(["xcodebuild", "test", "-quiet", "-project", root / "apps/macos-studio/DenCamStudio.xcodeproj", "-scheme", "UITests", "-destination", "platform=macOS",
                        "-derivedDataPath", root / "build/dd-macos-ui", "-resultBundlePath", result], env=env).returncode
 sim.kill()
-out.mkdir(parents=True, exist_ok=True)
-raw = work / "attachments"
-subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", result, "--output-path", raw])
-if (raw / "manifest.json").exists():
-    for test in json.loads((raw / "manifest.json").read_text()):
-        for a in test["attachments"]:
-            shutil.copy(raw / a["exportedFileName"], out / a["suggestedHumanReadableName"].replace(" ", "_"))
+collect(result, out)
 sys.exit(code)

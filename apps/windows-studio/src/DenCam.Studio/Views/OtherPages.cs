@@ -18,7 +18,10 @@ public abstract partial class ListPage : Page, IRefresh
     {
         Background = App.Brush("Base");
         Body.Children.Add(new TextBlock { Text = title, Style = (Style)Application.Current.Resources["Title"] });
-        Content = new ScrollViewer { Content = Body };
+        // The Grid takes the full width; without it ScrollViewer places a stretched MaxWidth panel off centre.
+        var frame = new Grid();
+        frame.Children.Add(Body);
+        Content = new ScrollViewer { Content = frame };
     }
 
     public virtual void Refresh() { }

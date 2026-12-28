@@ -5,11 +5,12 @@
 The Simulator has no camera, so frames are synthetic. This proves the app, recorder, storage and protocol; it proves
 nothing about a real iPhone's sensor, heat, battery or Wi-Fi. Use docs/physical-device-test-plan.md for that.
 """
-import argparse, asyncio, json, os, pathlib, shutil, subprocess, sys, tempfile
+import argparse, asyncio, json, os, pathlib, subprocess, sys, tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dencam_ref.studio import RefStudio  # noqa: E402
 from android_e2e import ffprobe, fresh_link, step  # noqa: E402
+from xcresult import collect  # noqa: E402
 
 ROOT, APP = pathlib.Path(__file__).resolve().parent.parent, "app.dencam.camera"
 
@@ -38,7 +39,6 @@ async def main():
     p.add_argument("--out", default="ui-test-ios")
     a = p.parse_args()
     work, out = pathlib.Path(tempfile.mkdtemp()), pathlib.Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
     devices = [d for r in json.loads(simctl("list", "devices", "available", "-j"))["devices"].values() for d in r if d["name"] == a.device]
     udid = devices[-1]["udid"]
     simctl("boot", udid, check=False)
@@ -81,12 +81,7 @@ async def main():
         if test.returncode is None:
             test.kill()
             await test.wait()
-        raw = work / "attachments"
-        subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", result, "--output-path", raw])
-        if (raw / "manifest.json").exists():
-            for t in json.loads((raw / "manifest.json").read_text()):
-                for x in t["attachments"]:
-                    shutil.copy(raw / x["exportedFileName"], out / x["suggestedHumanReadableName"].replace(" ", "_"))
+        collect(result, out)
 
     async def relaunch(old):
         simctl("launch", "--terminate-running-process", udid, APP, "-segment", "4")

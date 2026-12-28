@@ -1,0 +1,29 @@
+name: Release
+# Push a tag v<VERSION>. Every build and test runs again from that commit before anything is published.
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME" && grep -q "^## $(cat VERSION)" CHANGELOG.md
+  android: { needs: version, uses: ./.github/workflows/android.yml, secrets: inherit }
+  apple: { needs: version, uses: ./.github/workflows/apple.yml, secrets: inherit }
+  windows: { needs: version, uses: ./.github/workflows/windows.yml, secrets: inherit }
+  publish:
+    needs: [android, apple, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: in }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir out
+          for d in android macos ios windows; do cp in/$d/* out/; done
+          ls out/*.apk out/*.dmg out/*.ipa out/*-setup.exe > /dev/null
+          (cd out && sha256sum * > SHA256SUMS)
+          awk -v v="## $(cat VERSION)" '$0 ~ "^" v {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --title "DenCam $(cat VERSION)" --notes-file notes.md

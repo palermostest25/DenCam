@@ -92,7 +92,9 @@ public sealed partial class CamerasPage : Page, IRefresh
         var columns = Math.Clamp((int)(width / 340), 1, tiles.Count switch { <= 1 => 1, <= 4 => 2, _ => 4 });
         var cell = Math.Floor(width / columns) - 1;
         grid.ItemWidth = cell;
-        grid.ItemHeight = Math.Min((cell - 12) * 9 / 16 + 92, Math.Max(260, Tiles.ActualHeight - 4));
+        // All cameras stay visible at once when the window allows it; otherwise the grid scrolls.
+        var rows = Math.Max(1, (int)Math.Ceiling(Tiles.Items.Count / (double)columns));
+        grid.ItemHeight = Math.Min((cell - 12) * 9 / 16 + 92, Math.Max(240, Math.Floor((Tiles.ActualHeight - 4) / rows)));
     }
 
     void Selected(object sender, SelectionChangedEventArgs e)

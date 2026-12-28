@@ -44,7 +44,8 @@ def tap(*texts, timeout=20):
 def ffprobe(path):
     out = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-count_packets", "-of", "json", str(path)],
                                     check=True, capture_output=True, text=True).stdout)
-    errors = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"], capture_output=True, text=True).stderr
+    # Keep the file's own timestamps: dropped frames make them uneven, and a fixed rate would round two onto one.
+    errors = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "null", "-"], capture_output=True, text=True).stderr
     return {s["codec_type"]: s for s in out["streams"]}, float(out["format"]["duration"]), errors.strip()
 
 

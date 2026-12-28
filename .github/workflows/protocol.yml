@@ -1,0 +1,20 @@
+name: Protocol
+on:
+  push: { branches: [main], paths: [protocol/**, tools/**, .github/workflows/protocol.yml] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install -q -r tools/requirements.txt && (command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -qy ffmpeg))
+      - run: python -m pytest -q tools/tests
+      - name: Generated vectors are current (signatures are random, so handshake.json is not compared)
+        run: python tools/make_vectors.py && git diff --exit-code protocol ':!protocol/conformance/handshake.json'
+      - name: Swift core on Linux
+        run: docker run --rm -v "$PWD:/w" -w /w/shared/swift-core swift:6.2 swift test

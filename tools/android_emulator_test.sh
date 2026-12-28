@@ -1,0 +1,19 @@
+#!/bin/bash
+# Creates a throwaway emulator, installs the given APK (default: debug build) and runs the end-to-end test on it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+apk=${1:-apps/android-camera/app/build/outputs/apk/debug/app-debug.apk}
+sdk=${ANDROID_HOME:-$HOME/android-sdk} image="system-images;android-35;google_apis;x86_64"
+export PATH="$sdk/cmdline-tools/latest/bin:$sdk/emulator:$sdk/platform-tools:$PATH" ANDROID_SERIAL=emulator-5580
+yes | sdkmanager --install emulator platform-tools "$image" > /dev/null || true
+echo no | avdmanager create avd -n dencam -k "$image" --force > /dev/null
+ini=$HOME/.android/avd/dencam.avd/config.ini
+[ -f "$ini" ] || ini=${ANDROID_AVD_HOME:-$HOME/.config/.android/avd}/dencam.avd/config.ini
+sed -i 's/^hw.camera.back.*/hw.camera.back=emulated/; s/^hw.ramSize.*/hw.ramSize=4096/' "$ini"
+emulator -avd dencam -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader > /tmp/dencam-emulator.log 2>&1 &
+trap 'adb emu kill > /dev/null 2>&1 || true; wait' EXIT
+adb wait-for-device
+timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 2; done'
+adb shell "wm size 720x1520; wm density 280; settings put global hide_error_dialogs 1; for a in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global \$a 0; done"
+adb install -r "$apk"
+python3 -u tools/android_e2e.py --fresh --root --size 1280x720 "${@:2}"

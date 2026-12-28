@@ -3,6 +3,14 @@ on:
   push: { branches: [main], paths: [apps/ios-camera/**, apps/macos-studio/**, shared/**, protocol/**, tools/**, VERSION, .github/workflows/apple.yml] }
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      MACOS_CERTIFICATE: { required: false }
+      MACOS_CERTIFICATE_PASSWORD: { required: false }
+      MACOS_IDENTITY: { required: false }
+      NOTARY_KEY: { required: false }
+      NOTARY_KEY_ID: { required: false }
+      NOTARY_ISSUER: { required: false }
 permissions: { contents: read }
 jobs:
   core:
@@ -27,7 +35,25 @@ jobs:
       - run: sudo xcode-select -s /Applications/Xcode_26.6.app
       - run: ./scripts/install-xcodegen.sh
       - name: Build universal app
-        run: ./scripts/build-macos.sh
+        env:
+          CERTIFICATE: "${{ secrets.MACOS_CERTIFICATE }}"
+          CERTIFICATE_PASSWORD: "${{ secrets.MACOS_CERTIFICATE_PASSWORD }}"
+          IDENTITY: "${{ secrets.MACOS_IDENTITY }}"
+          KEY: "${{ secrets.NOTARY_KEY }}"
+          NOTARY_KEY_ID: "${{ secrets.NOTARY_KEY_ID }}"
+          NOTARY_ISSUER: "${{ secrets.NOTARY_ISSUER }}"
+        run: |
+          if [ -n "$CERTIFICATE" ]; then
+            k="$RUNNER_TEMP/signing.keychain-db" p=$(uuidgen)
+            security create-keychain -p "$p" "$k"; security set-keychain-settings -lut 7200 "$k"; security unlock-keychain -p "$p" "$k"
+            printf %s "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/c.p12"
+            security import "$RUNNER_TEMP/c.p12" -k "$k" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$p" "$k" > /dev/null
+            security list-keychains -d user -s "$k" login.keychain-db
+            export MACOS_IDENTITY="$IDENTITY"
+            if [ -n "$KEY" ]; then printf %s "$KEY" > "$RUNNER_TEMP/notary.p8"; export NOTARY_KEY="$RUNNER_TEMP/notary.p8"; fi
+          else echo "::notice::No Developer ID certificate configured; the app is signed for local use only"; fi
+          ./scripts/build-macos.sh
       - uses: actions/setup-python@v7
         with: { python-version: "3.13" }
       - run: pip install -q -r tools/requirements.txt
