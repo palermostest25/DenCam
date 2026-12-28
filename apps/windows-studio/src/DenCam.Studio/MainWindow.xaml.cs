@@ -20,7 +20,11 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(Bar);
         AppWindow.SetIcon("Assets/DenCam.ico");
-        AppWindow.Resize(new(1440, 920));
+        // Sizes are physical pixels: follow the display scale and never open larger than the screen.
+        var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+        var scale = Platform.Native.GetDpiForWindow(Handle) / 96.0;
+        int w = (int)Math.Min(1440 * scale, area.Width * 0.96), h = (int)Math.Min(920 * scale, area.Height * 0.96);
+        AppWindow.MoveAndResize(new(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
         AppWindow.Closing += OnClosing;
         Nav.SelectedItem = Nav.MenuItems[0];
         timer.Tick += (_, _) => Tick();

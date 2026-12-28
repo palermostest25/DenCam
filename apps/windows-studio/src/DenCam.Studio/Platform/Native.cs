@@ -28,6 +28,11 @@ public sealed partial class SleepGuard
     public void Release() => Set(false);
 }
 
+static partial class Native
+{
+    [LibraryImport("user32.dll")] public static partial uint GetDpiForWindow(nint window);
+}
+
 static class Notifier
 {
     static bool registered;

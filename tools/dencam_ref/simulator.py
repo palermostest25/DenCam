@@ -456,6 +456,7 @@ async def main():
         await add()
     if a.stdin:
         loop = asyncio.get_running_loop()
+        sys.stdin.reconfigure(encoding="utf-8-sig")  # .NET Framework writes a byte order mark first
         while line := await loop.run_in_executor(None, sys.stdin.readline):
             w = line.split()
             if w[:1] == ["pair"]:

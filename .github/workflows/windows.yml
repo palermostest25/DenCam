@@ -27,7 +27,9 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
           }
       - name: Drive the real app
-        run: ./scripts/windows-ui-test.ps1 -App publish/x64/DenCamStudio.exe -Out ui-test
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Keeping the default resolution: $_" }
+          ./scripts/windows-ui-test.ps1 -App publish/x64/DenCamStudio.exe -Out ui-test
         shell: powershell
       - uses: actions/upload-artifact@v7
         if: always()
