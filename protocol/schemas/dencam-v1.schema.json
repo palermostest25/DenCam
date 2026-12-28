@@ -756,7 +756,7 @@
        "type": "boolean"
       },
       "notifications": {
-       "type": "boolean"
+       "type": ["boolean", "null"]
       },
       "localNetwork": {
        "anyOf": [

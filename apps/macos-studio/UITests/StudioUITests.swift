@@ -28,10 +28,20 @@ final class StudioUITests: XCTestCase {
         e.click()
     }
 
+    /// macOS asks once whether Studio may use the local network. The operator answers Allow; so does this test.
+    private func answerLocalNetworkQuestion(_ seconds: Double) {
+        let agent = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter"), end = Date() + seconds
+        while Date() < end {
+            if agent.state != .notRunning, agent.buttons["Allow"].firstMatch.exists { return agent.buttons["Allow"].firstMatch.click() }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
     func testPairRecordStopAndCopy() {
         app.launch()
         text("Add your first camera", 60)
         shot("1-first-run")
+        answerLocalNetworkQuestion(10)
         for i in 1...4 {
             press("AddCamera")
             press("CopyPairLink")
@@ -39,6 +49,8 @@ final class StudioUITests: XCTestCase {
             text("is paired")
             press("ClosePairing")
         }
+        answerLocalNetworkQuestion(5)
+        app.activate()
         text("4 of 4 cameras ready")
         shot("3-ready")
         press("RecordAll")

@@ -93,7 +93,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         self.facts = facts
         self.source = source
         mediaRoot = root
-        settings = Self.load(CameraSettings.self, "settings", defaults) ?? { var s = CameraSettings(); s.name = facts.info.model; return s }()
+        settings = Self.load(CameraSettings.self, "settings", defaults) ?? { var s = CameraSettings(); s.name = facts.info.model.components(separatedBy: " (")[0]; return s }()
         studio = Self.load(PairedStudio.self, "studio", defaults)
         store = SessionStore(root: root, probe: MediaFile.probe)
         client = StudioClient(identity: identity, info: facts.info)

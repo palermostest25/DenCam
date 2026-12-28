@@ -50,28 +50,30 @@ struct CamerasView: View {
     }
 
     @ViewBuilder private func content(_ now: Int64) -> some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 14) {
-                header(now)
-                ForEach(studio.alerts.active.filter { !$0.acknowledged && $0.severity == .critical }.prefix(3)) { a in
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.rec)
-                        Text(a.source).fontWeight(.semibold)
-                        Text(a.message)
-                        Spacer()
-                        Button("Acknowledge") { studio.alerts.acknowledge(a.key) }
-                    }.padding(12).background(Ink.rec.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+        VStack(spacing: 14) {
+            header(now)
+            ForEach(studio.alerts.active.filter { !$0.acknowledged && $0.severity == .critical }.prefix(3)) { a in
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.rec)
+                    Text(a.source).fontWeight(.semibold)
+                    Text(a.message)
+                    Spacer()
+                    Button("Acknowledge") { studio.alerts.acknowledge(a.key) }
+                }.padding(12).background(Ink.rec.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+            }
+            if studio.cameras.isEmpty {
+                VStack(spacing: 12) {
+                    Text("Add your first camera").font(.title.weight(.semibold))
+                    Text("Put the phone and this Mac on the same Wi-Fi. Open DenCam on the phone, then scan the code Studio shows you. You only do this once per phone.").foregroundStyle(Ink.muted).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    Button("Add camera") { pairing = true }.buttonStyle(.borderedProminent).controlSize(.large)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 14) {
+                    grid(now)
+                    if let c = studio.camera(selected ?? "") { Inspector(camera: c) { selected = nil }.id(c.deviceId).frame(width: 330) }
                 }
-                if studio.cameras.isEmpty {
-                    VStack(spacing: 12) {
-                        Text("Add your first camera").font(.title.weight(.semibold))
-                        Text("Put the phone and this Mac on the same Wi-Fi. Open DenCam on the phone, then scan the code Studio shows you. You only do this once per phone.").foregroundStyle(Ink.muted).multilineTextAlignment(.center).frame(maxWidth: 420)
-                        Button("Add camera") { pairing = true }.buttonStyle(.borderedProminent).controlSize(.large)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else { grid(now) }
-            }.padding(16)
-            if let c = studio.camera(selected ?? "") { Inspector(camera: c) { selected = nil }.id(c.deviceId).frame(width: 340).padding([.trailing, .vertical], 16) }
-        }
+            }
+        }.padding(16)
     }
 
     private func header(_ now: Int64) -> some View {
@@ -85,8 +87,8 @@ struct CamerasView: View {
                 if let session { Text(session.name).font(.title3.weight(.semibold)).lineLimit(1) }
                 else { TextField("Session name", text: $name).textFieldStyle(.roundedBorder).controlSize(.large).frame(maxWidth: 260).onSubmit { studio.settings.lastSessionName = name } }
                 if session != nil {
-                    Text(Readable.clock(elapsed)).font(.system(size: 26, weight: .bold, design: .monospaced)).foregroundStyle(Ink.rec)
-                    Text("\(recording) of \(expected) cameras recording").foregroundStyle(recording == expected ? Ink.text : Ink.rec)
+                    Text(Readable.clock(elapsed)).font(.system(size: 26, weight: .bold, design: .monospaced)).foregroundStyle(Ink.rec).fixedSize()
+                    Text("\(recording) of \(expected) cameras recording").lineLimit(1).fixedSize().foregroundStyle(recording == expected ? Ink.text : Ink.rec)
                 } else if !cameras.isEmpty { Text("\(ready) of \(cameras.count) cameras ready").foregroundStyle(ready == cameras.count ? Ink.ok : Ink.warn) }
                 Spacer(minLength: 8)
                 Button("Add camera") { pairing = true }.accessibilityIdentifier("AddCamera")
@@ -95,8 +97,8 @@ struct CamerasView: View {
                     .buttonStyle(.borderedProminent).tint(Ink.rec).disabled(busy || session == nil && ready == 0).accessibilityIdentifier("RecordAll")
             }.controlSize(.large)
             HStack(spacing: 20) {
-                Button(studio.destinationText) { Task { await studio.pickDestination(prompter) } }.buttonStyle(.link).lineLimit(1).truncationMode(.middle)
-                Text(LocalAddress.all().first.map { "\($0.interface): \($0.ip):\(studio.port)" } ?? "No network. Join the camera Wi-Fi.").foregroundStyle(Ink.muted).fixedSize()
+                Button { Task { await studio.pickDestination(prompter) } } label: { Text(studio.destinationText).lineLimit(1).truncationMode(.middle) }.buttonStyle(.link)
+                Text(verbatim: LocalAddress.all().first.map { "\($0.interface): \($0.ip):\(String(studio.port))" } ?? "No network. Join the camera Wi-Fi.").foregroundStyle(Ink.muted).fixedSize()
             }.font(.callout)
             if let p = studio.serverProblem { Text(p).font(.callout).foregroundStyle(Ink.rec) }
         }
@@ -104,7 +106,7 @@ struct CamerasView: View {
 
     private func grid(_ now: Int64) -> some View {
         GeometryReader { g in
-            let most = studio.cameras.count <= 1 ? 1 : studio.cameras.count <= 4 ? 2 : 4, columns = min(max(Int(g.size.width / 340), 1), most)
+            let most = studio.cameras.count <= 1 ? 1 : studio.cameras.count <= 4 ? 2 : 4, columns = min(max(Int(g.size.width / 280), 1), most)
             let rows = (studio.cameras.count + columns - 1) / columns, width = (g.size.width - CGFloat(columns - 1) * 12) / CGFloat(columns)
             let height = min(width * 9 / 16 + 74, max(230, (g.size.height - CGFloat(rows - 1) * 12) / CGFloat(rows)))
             ScrollView {

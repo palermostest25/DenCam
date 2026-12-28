@@ -129,6 +129,7 @@ struct Permissions: View {
     @Environment(CameraController.self) private var c
     @Environment(\.scenePhase) private var phase
     @State private var version = 0
+    @AppStorage("askedLocalNetwork") private var asked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -138,7 +139,9 @@ struct Permissions: View {
                 switch c.client.localNetworkAllowed {
                 case true?: Text("Allowed").foregroundStyle(Ink.ok)
                 case false?: settings
-                default: Button("Allow") { c.client.askForLocalNetwork() }.buttonStyle(.bordered).accessibilityIdentifier("AllowNetwork")
+                // iOS does not tell apps the answer; it is known once a Studio is found or access is refused.
+                case nil where asked: Text("Asked").foregroundStyle(Ink.muted)
+                default: Button("Allow") { c.client.askForLocalNetwork(); asked = true }.buttonStyle(.bordered).accessibilityIdentifier("AllowNetwork")
                 }
             }
         }
