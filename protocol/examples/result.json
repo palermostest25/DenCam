@@ -1,0 +1,9 @@
+{
+  "type": "RESULT",
+  "commandId": "c800c141-0d2c-46ee-81e1-dbc861a0a520",
+  "ok": true,
+  "data": {
+    "ready": true,
+    "issues": []
+  }
+}

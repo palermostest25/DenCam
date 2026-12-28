@@ -1,0 +1,27 @@
+{
+  "type": "HEALTH",
+  "monoMs": 18134093,
+  "battery": {
+    "percent": 87,
+    "charging": false
+  },
+  "storage": {
+    "freeBytes": 27440205824,
+    "totalBytes": 134145380352,
+    "reserveBytes": 2000000000
+  },
+  "thermal": "nominal",
+  "writeBytesPerSec": null,
+  "estimatedMinutesRemaining": null,
+  "visible": true,
+  "permissions": {
+    "camera": true,
+    "microphone": true,
+    "notifications": true,
+    "localNetwork": null
+  },
+  "network": {
+    "kind": "wifi",
+    "rssi": -52
+  }
+}

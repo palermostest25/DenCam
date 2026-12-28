@@ -50,6 +50,7 @@ struct Inspector: View {
                     Picker("Format", selection: Binding(get: { formats.first { $0.label == camera.format?.label } }, set: { if let f = $0 { send("SET_FORMAT", f.json(audio: audio)) } })) {
                         ForEach(formats, id: \.self) { Text("\($0.label), about \($0.bitrate / 1_000_000) Mb/s").tag(Optional($0)) }
                     }
+                    Button("Use this format on all cameras") { if let f = camera.format { Task { await everywhere(f) } } }
                     Toggle("Scratch audio", isOn: Binding(get: { audio }, set: { if let f = camera.format { send("SET_FORMAT", f.json(audio: $0)) } })).disabled(camera.capabilities?["microphone"].bool != true)
                     Picker("Extra rotation", selection: $turn) { ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) } }.onChange(of: turn) { _, d in send("SET_ORIENTATION", ["degrees": JSON(d)]) }
                 }.disabled(locked)
@@ -88,6 +89,15 @@ struct Inspector: View {
     }
 
     private func send(_ action: String, _ args: JSON = [:]) { Task { let o = await studio.command(camera, action, args); note = o.ok ? "" : o.message ?? o.code ?? "The camera refused" } }
+    /// Applies one format to the group and says what every camera did. A camera that cannot do it keeps its own format.
+    private func everywhere(_ f: VideoFormat) async {
+        var lines: [String] = []
+        for c in studio.cameras {
+            let r = await studio.command(c, "SET_FORMAT", f.json(audio: audio && c.capabilities?["microphone"].bool == true))
+            lines.append("\(c.name): " + (r.ok ? f.label : "unchanged, \(c.format?.label ?? "unknown"). \(r.message ?? r.code ?? "")"))
+        }
+        await prompter.tell("Format on all cameras", lines.joined(separator: "\n"))
+    }
     private func exposure() { send("SET_EXPOSURE", ["mode": exposureLocked ? "locked" : "auto", "ev": JSON((ev * 10).rounded() / 10)]) }
     private func focus(_ x: Double, _ y: Double) {
         guard controls["focusPoint"].bool == true else { note = "This lens has fixed focus."; return }

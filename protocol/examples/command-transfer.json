@@ -1,0 +1,9 @@
+{
+  "type": "COMMAND",
+  "id": "fa7938de-9614-49ca-ba73-903a0f04457b",
+  "action": "TRANSFER",
+  "args": {
+    "clipId": "b5844a68-d5cb-4c11-9170-c6b25a048566"
+  },
+  "sessionId": "e27cff12-6685-474e-8678-d701f7a1c03b"
+}

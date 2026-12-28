@@ -1,0 +1,7 @@
+{
+  "type": "WELCOME",
+  "studioId": "9c25684ba1807fded080fc9e84659374",
+  "studioName": "Reference Studio",
+  "paired": true,
+  "heartbeatMs": 1500
+}

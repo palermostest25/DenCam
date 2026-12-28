@@ -1,0 +1,53 @@
+{
+  "type": "CAPABILITIES",
+  "microphone": true,
+  "limitations": [
+    "Simulated camera: no real footage"
+  ],
+  "lenses": [
+    {
+      "id": "0",
+      "name": "Simulated wide",
+      "facing": "back",
+      "minZoom": 1.0,
+      "maxZoom": 8.0,
+      "formats": [
+        {
+          "width": 1920,
+          "height": 1080,
+          "fps": [
+            30,
+            60
+          ],
+          "codecs": [
+            "h264",
+            "hevc"
+          ]
+        },
+        {
+          "width": 3840,
+          "height": 2160,
+          "fps": [
+            30
+          ],
+          "codecs": [
+            "h264",
+            "hevc"
+          ]
+        }
+      ]
+    }
+  ],
+  "controls": {
+    "focusPoint": true,
+    "focusLock": true,
+    "exposureLock": true,
+    "evMin": -2.0,
+    "evMax": 2.0,
+    "whiteBalance": [
+      "auto",
+      "daylight",
+      "incandescent"
+    ]
+  }
+}

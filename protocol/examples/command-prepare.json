@@ -1,0 +1,9 @@
+{
+  "type": "COMMAND",
+  "id": "c800c141-0d2c-46ee-81e1-dbc861a0a520",
+  "action": "PREPARE",
+  "args": {
+    "plannedMinutes": 90
+  },
+  "sessionId": null
+}

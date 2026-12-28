@@ -21,6 +21,7 @@ sealed class Inspector : UserControl
     readonly TextBox name = new() { Header = "Name", MaxLength = 40 };
     readonly Button arm = new() { HorizontalAlignment = HorizontalAlignment.Stretch }, record = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly List<JsonObject> formats = [];
+    readonly Button everywhere = new() { Content = "Use this format on all cameras", HorizontalAlignment = HorizontalAlignment.Stretch };
     bool filling, decoding;
     long shown = -1;
     JsonObject? known;
@@ -39,10 +40,16 @@ sealed class Inspector : UserControl
         top.Children.Add(x);
         var remove = new Button { Content = "Remove camera" };
         remove.Click += async (_, _) => { if (await Ui.Confirm($"Remove {c.Name}?", "The phone can no longer connect until you pair it again. Its recordings stay on the phone.", "Remove")) { close(); await Core.UnpairAsync(c); } };
+        everywhere.Click += async (_, _) =>
+        {
+            everywhere.IsEnabled = false;
+            if (c.State.Obj("format") is { } f) await Ui.Tell("Format on all cameras", await Everywhere(f, audio.IsOn));
+            everywhere.IsEnabled = true;
+        };
         foreach (var d in (int[])[0, 90, 180, 270]) turn.Items.Add($"{d}°");
 
         var stack = new StackPanel { Spacing = 12, Padding = new(0, 0, 14, 0) };
-        foreach (var e in (UIElement[])[top, framing, Text("Click the picture to focus there."), status, note, arm, record, name, lens, format, audio, zoom, exposure, exposureLock, focusLock, balance, turn, facts, remove]) stack.Children.Add(e);
+        foreach (var e in (UIElement[])[top, framing, Text("Click the picture to focus there."), status, note, arm, record, name, lens, format, everywhere, audio, zoom, exposure, exposureLock, focusLock, balance, turn, facts, remove]) stack.Children.Add(e);
         Content = new Border { Style = (Style)Application.Current.Resources["PanelStyle"], Child = new ScrollViewer { Content = stack } };
 
         framing.Tapped += Focus;
@@ -79,6 +86,17 @@ sealed class Inspector : UserControl
 
     void SendExposure() => Send("SET_EXPOSURE", new() { ["mode"] = exposureLock.IsOn ? "locked" : "auto", ["ev"] = Math.Round(exposure.Value, 1) });
     void SendFormat(JsonObject f) => Send("SET_FORMAT", new() { ["width"] = f.Int("width"), ["height"] = f.Int("height"), ["fps"] = f.Int("fps"), ["codec"] = f.Str("codec"), ["bitrate"] = f.Int("bitrate"), ["audio"] = audio.IsOn });
+
+    /// <summary>Applies one format to the group and says what every camera did. A camera that cannot do it keeps its own format.</summary>
+    static async Task<string> Everywhere(JsonObject f, bool withAudio)
+    {
+        var lines = await Task.WhenAll(Core.Cameras.Select(async o =>
+        {
+            var r = await Core.CommandAsync(o, "SET_FORMAT", new() { ["width"] = f.Int("width"), ["height"] = f.Int("height"), ["fps"] = f.Int("fps"), ["codec"] = f.Str("codec"), ["bitrate"] = f.Int("bitrate"), ["audio"] = withAudio && o.Capabilities.Bool("microphone") == true });
+            return $"{o.Name}: {(r.Ok ? CameraTile.Format(f) : $"unchanged, {CameraTile.Format(o.State.Obj("format"))}. {r.Message ?? r.Code}")}";
+        }));
+        return string.Join("\n", lines);
+    }
 
     async void Send(string action, JsonObject? args = null, Action? then = null)
     {
@@ -151,7 +169,7 @@ sealed class Inspector : UserControl
         status.Foreground = App.Brush(color);
         var recording = c.Busy;
         var online = c.Link(now) == LinkState.Online;
-        foreach (Control locked in (Control[])[lens, format, audio, turn, name]) { locked.IsEnabled = online && !recording && (locked != audio || c.Capabilities.Bool("microphone") == true); ToolTipService.SetToolTip(locked, recording ? "Locked while recording" : null); }
+        foreach (Control locked in (Control[])[lens, format, everywhere, audio, turn, name]) { locked.IsEnabled = online && !recording && (locked != audio || c.Capabilities.Bool("microphone") == true); ToolTipService.SetToolTip(locked, recording ? "Locked while recording" : null); }
         arm.Content = c.State.Bool("armed") == true ? "Turn camera off" : "Arm camera";
         arm.IsEnabled = online && !recording;
         record.Content = c.RecState == "RECORDING" ? "Stop this camera" : "Record this camera";

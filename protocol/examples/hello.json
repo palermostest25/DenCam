@@ -1,0 +1,20 @@
+{
+  "type": "HELLO",
+  "protocol": {
+    "major": 1,
+    "minor": 0
+  },
+  "channel": "control",
+  "deviceId": "c9110f5d0f6c4874497b724f1122b6c1",
+  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBGOAKuRD8s0ZUC5UbRJFgB1GglnkUCOwia5hoU1CBIKO619i8u3ZREhWcUPmwPrCS1O98QVGD73lxNrudtuRyQ==",
+  "signature": "MEQCIBRirPXbfUv+dJpWceR4U4ocB7WB6deckxI23B+9WLtPAiApnP/v7hNZr3fNC6UG0LF7jf0SP3PDYjYh/dt3n+dI0Q==",
+  "name": "Sim 1",
+  "platform": "simulator",
+  "model": "Simulator 1",
+  "osVersion": "0",
+  "appVersion": "1.0.0",
+  "simulated": true,
+  "pairing": {
+    "token": "2bcecc660db2a94550e1f51da0a0e5f7"
+  }
+}
