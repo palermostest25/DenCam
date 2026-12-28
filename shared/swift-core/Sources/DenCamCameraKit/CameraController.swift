@@ -234,8 +234,9 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         guard lens.supports(s.format) else { return pipelineError("\(lens.name) does not support \(s.format.label)") }
         let take = Take()
         let r = SegmentRecorder(queue: source.queue, format: s.format, audio: s.audio && facts.microphoneAllowed, segmentSeconds: s.segmentSeconds) { [weak self, store, io] e in
+            let owner = self
             // The journal is written in order, off the capture queue, before the event counts as having happened.
-            io.async { if let s = take.session { Self.journal(e, s, store) { change in Task { @MainActor [weak self] in self?.recorderEvent(change) } } } }
+            io.async { if let s = take.session { Self.journal(e, s, store) { change in Task { @MainActor [weak owner] in owner?.recorderEvent(change) } } } }
         }
         recorder = r
         self.take = take

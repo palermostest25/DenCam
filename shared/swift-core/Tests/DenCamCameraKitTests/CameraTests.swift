@@ -92,7 +92,9 @@ final class CameraTests: XCTestCase {
 
         try await rig.until("verified", 40) { !rig.studio.transfers.isEmpty && rig.studio.transfers.values.allSatisfy { $0.state == .verified } }
         let clips = rig.studio.sessions[s.id]!.cameras[0].clips
-        XCTAssertGreaterThanOrEqual(clips.count, 4)
+        // Every full segment has the configured length, so no rollover was late.
+        XCTAssertGreaterThanOrEqual(clips.count, 3)
+        for c in clips.dropLast() { XCTAssertEqual(Double(c.durationMs), rig.phone.settings.segmentSeconds * 1000, accuracy: 40, "segment \(c.seq)") }
         XCTAssertEqual(clips.map(\.seq), Array(1...clips.count))
         for (i, c) in clips.enumerated() {
             let f = try await inspect(URL(fileURLWithPath: rig.studio.transfers[c.clipId]!.path!))

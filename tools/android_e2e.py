@@ -6,7 +6,7 @@ Records with the real Camera2 + MediaCodec pipeline. On an emulator the sensor i
 
 --fresh clears the app's data first. It destroys recordings kept inside the app, so it is never the default.
 """
-import argparse, asyncio, json, os, pathlib, re, shutil, subprocess, sys, time, uuid
+import argparse, asyncio, base64, json, os, pathlib, re, shutil, subprocess, sys, time, uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dencam_ref import proto  # noqa: E402
@@ -18,6 +18,13 @@ ADB = shutil.which("adb") or os.path.expanduser("~/android-sdk/platform-tools/ad
 
 def adb(*a, check=True):
     return subprocess.run([ADB, *a], check=check, capture_output=True, text=True).stdout
+
+
+def inside(command):
+    """Runs a shell command in the app's data folder: as root on an emulator, otherwise with run-as on a debug build."""
+    script = base64.b64encode(command.encode()).decode()  # survives the quoting of adb, run-as and sh
+    where = f"cd /data/data/{PKG} && sh" if adb("shell", "id", "-u").strip() == "0" else f"run-as {PKG} sh"
+    return adb("shell", f"echo {script} | base64 -d > /data/local/tmp/dencam.sh && {where} < /data/local/tmp/dencam.sh", check=False)
 
 
 def tap(*texts, timeout=20):
@@ -59,6 +66,7 @@ async def main():
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="10.0.2.2", help="address of this machine as seen from the phone")
     p.add_argument("--fresh", action="store_true")
+    p.add_argument("--root", action="store_true", help="emulators only: use adb root, needed to test the release build")
     p.add_argument("--seconds", type=float, default=25)
     p.add_argument("--segment", type=int, default=5)
     p.add_argument("--fps", type=int, default=30)
@@ -69,6 +77,9 @@ async def main():
     out = pathlib.Path(a.out)
     shutil.rmtree(out, ignore_errors=True)
     studio = await RefStudio(out).start()
+    if a.root:
+        adb("root")
+        adb("wait-for-device")
     if a.fresh:
         step("First run: permissions and onboarding through the UI")
         adb("shell", "pm", "clear", PKG)
@@ -80,7 +91,8 @@ async def main():
         tap("Finish setup")
         await asyncio.sleep(3)
         adb("shell", "am", "force-stop", PKG)
-        adb("shell", f"run-as {PKG} sed -i 's#</map>#<int name=\"segment\" value=\"{a.segment}\" /></map>#' shared_prefs/dencam.xml")
+        f = "shared_prefs/dencam.xml"
+        inside(f"sed 's#</map>#<int name=\"segment\" value=\"{a.segment}\" /></map>#' {f} > cache/p && cat cache/p > {f}")
 
     step("Pairing link opens an approval dialog; owner taps Pair")
     uri = studio.new_offer([a.host])
@@ -162,7 +174,7 @@ async def main():
     sid2, ack, res = await studio.record_start(link, "Killed")
     assert res and res["ok"], (ack, res)
     await asyncio.sleep(a.segment * 2 + 1.5)
-    adb("shell", "run-as", PKG, "sh", "-c", "'kill -9 $(pidof app.dencam.camera)'", check=False)
+    inside(f"kill -9 $(pidof {PKG})")
     await asyncio.sleep(1)
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     link = await fresh_link(studio, link)

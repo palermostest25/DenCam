@@ -81,7 +81,7 @@ import DenCamCore
     }
 
     /// Standard range only. HDR and Log need a different colour pipeline and are not offered.
-    private static func usable(_ f: AVCaptureDevice.Format) -> Bool {
+    private nonisolated static func usable(_ f: AVCaptureDevice.Format) -> Bool {
         let type = CMFormatDescriptionGetMediaSubType(f.formatDescription)
         return type == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange && f.supportedColorSpaces.contains(.sRGB)
     }
@@ -90,7 +90,7 @@ import DenCamCore
 
     public func open(_ lens: Lens, _ format: VideoFormat, audio: Bool, _ controls: Controls) async throws {
         guard let d = AVCaptureDevice(uniqueID: lens.id) else { throw ProtocolError("CAMERA_UNAVAILABLE", "\(lens.name) is not available") }
-        queue.async { [output, weak self] in output.dropped = { Task { @MainActor in self?.onEvent?(.dropped) } } }
+        queue.async { [output, weak self] in output.dropped = { Task { @MainActor [weak self] in self?.onEvent?(.dropped) } } }
         let (session, output, queue) = (session, output, queue)
         nonisolated(unsafe) let dev = d
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
