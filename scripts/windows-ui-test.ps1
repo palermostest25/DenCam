@@ -29,6 +29,9 @@ function Find([string]$prop, [string]$value, [int]$seconds = 20) {
     throw "Not found: $value"
 }
 function Press($e) {
+    # Studio disables buttons while it works, for example until every phone has answered.
+    $end = (Get-Date).AddSeconds(20)
+    while (-not $e.Current.IsEnabled) { if ((Get-Date) -gt $end) { throw "Still disabled: $($e.Current.Name)" }; Start-Sleep -Milliseconds 200 }
     $p = $null
     if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke() }
     else { $e.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
