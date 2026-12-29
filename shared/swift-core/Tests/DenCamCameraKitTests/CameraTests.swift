@@ -31,7 +31,7 @@ final class CameraTests: XCTestCase {
         init(segment: Double = 2) async throws {
             let id = try StudioIdentity.load(label: label)
             studio = Studio(data: dir.appendingPathComponent("studio"), fingerprint: id.fingerprint)
-            studio.settings.port = 0
+            (studio.settings.port, studio.settings.copyWhileRecording, studio.settings.finishAutomatically) = (0, false, false)
             studio.startTicking()
             server = StudioServer(studio: studio, identity: id)
             server.start()
@@ -240,6 +240,37 @@ final class CameraTests: XCTestCase {
         await rig.studio.stop()
         let log = await rig.studio.command(camera, "DIAGNOSTICS")
         XCTAssertFalse(log.data["lines"].array.isEmpty)
+    }
+
+    /// For a phone with little storage: finished files leave it during the take, and only after Studio verified them.
+    @MainActor func testDirectModeEmptiesThePhoneWhileRecording() async throws {
+        let old = try JSONDecoder().decode(CameraSettings.self, from: JSONEncoder().encode(CameraSettings()))
+        XCTAssertFalse(old.direct) // settings from 1.1 have no such key
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.pair()
+        let camera = rig.camera!
+        rig.phone.simulatedCalmMs = 2000
+        let on = await rig.studio.setDirect(camera, true)
+        XCTAssertTrue(on.ok, on.message ?? "")
+        try await rig.until("setting reported") { camera.direct && camera.recState == .ready }
+        let s = await rig.studio.record("Small phone", [camera])
+        XCTAssertTrue(s.cameras[0].started, s.cameras[0].startMessage)
+        try await rig.until("files left the phone during the take", 100) { (rig.phone.sessions.first?.deleted.count ?? 0) >= 2 }
+        XCTAssertEqual(rig.phone.state, .recording)
+        // Studio goes away: files stay on the phone. It comes back: they leave.
+        rig.server.stop()
+        rig.studio.dropConnections()
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertGreaterThanOrEqual(rig.phone.sessions[0].present.count, 1)
+        rig.server.start()
+        await rig.studio.stop()
+        try await rig.until("phone is empty", 60) { rig.phone.state == .complete || rig.phone.state == .ready }
+        try await rig.until("phone is empty", 60) { rig.phone.sessions[0].present.isEmpty }
+        let clips = rig.studio.sessions[s.id]!.cameras[0].clips
+        XCTAssertEqual(clips.map(\.seq), Array(1...rig.phone.sessions[0].clips.count)) // Studio still knows the timing of every file
+        for c in clips { _ = try await inspect(URL(fileURLWithPath: rig.studio.transfers[c.clipId]!.path!)) }
+        for c in rig.phone.sessions[0].clips { XCTAssertFalse(FileManager.default.fileExists(atPath: rig.phone.file(rig.phone.sessions[0], c).path)) }
     }
 
     /// Separate from copying: virtual Macs encode 10-bit HEVC on the CPU and may drop frames, which holds a copy back.

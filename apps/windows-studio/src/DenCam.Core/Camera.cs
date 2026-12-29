@@ -78,6 +78,10 @@ public sealed class Camera(PairedCamera paired)
     public bool Armed => State.Bool("armed") == true;
     /// <summary>Functions newer than protocol 1.0 are used only when the phone lists them.</summary>
     public bool Can(string feature) => Capabilities.Arr("features").Strings().Contains(feature);
+    /// <summary>Sends every file straight here and deletes it from the phone once it is verified. The phone keeps this setting.</summary>
+    public bool Direct => State.Bool("direct") == true;
+    /// <summary>The latest recording made this way; its files should all leave the phone.</summary>
+    internal string? DirectSession;
     public string? SessionId => State.Str("sessionId");
 
     public LinkState Link(long now) => !Connected || now - LastHeard > 12_000 ? LinkState.Offline : now - LastHeard > 5_000 ? LinkState.Stale : LinkState.Online;

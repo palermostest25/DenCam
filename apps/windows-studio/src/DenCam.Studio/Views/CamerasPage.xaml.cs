@@ -78,7 +78,8 @@ public sealed partial class CamerasPage : Page, IRefresh
     void ShowAlerts()
     {
         var alerts = Core.Alerts.Active.Where(a => !a.Acknowledged && a.Severity == Severity.Critical).Take(3).ToList();
-        var key = string.Join('|', alerts.Select(a => a.Key + a.Message));
+        var pack = Core.PackUp;
+        var key = string.Join('|', alerts.Select(a => a.Key + a.Message)) + pack;
         if (key == alertKey) return;
         alertKey = key;
         AlertList.Items.Clear();
@@ -88,6 +89,12 @@ public sealed partial class CamerasPage : Page, IRefresh
             var ok = new Button { Content = "Acknowledge" };
             ok.Click += (_, _) => Core.Alerts.Acknowledge(a.Key);
             bar.ActionButton = ok;
+            AlertList.Items.Add(bar);
+        }
+        if (pack is { } p)
+        {
+            var bar = new InfoBar { IsOpen = true, Severity = p.Done ? InfoBarSeverity.Success : InfoBarSeverity.Warning, Title = p.Done ? "You can pack up" : "Do not pack up yet", Message = p.Text, Margin = new(0, 0, 0, 6), IsClosable = false };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bar, "PackUp");
             AlertList.Items.Add(bar);
         }
     }
@@ -178,7 +185,7 @@ public sealed partial class CamerasPage : Page, IRefresh
         {
             if (Core.Sessions.Active is { } active)
             {
-                if (!await Ui.Confirm("Stop all cameras?", "Every connected camera finishes its last segment. Footage stays on the phones and is then copied to your drive.", "Stop all", "Keep recording")) return;
+                if (!await Ui.Confirm("Stop all cameras?", "Every connected camera finishes its last segment. What is not copied yet then goes to your drive.", "Stop all", "Keep recording")) return;
                 await Core.StopAsync();
                 if (active.Active)
                 {

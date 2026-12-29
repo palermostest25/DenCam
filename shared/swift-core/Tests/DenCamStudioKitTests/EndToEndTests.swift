@@ -22,7 +22,8 @@ import XCTest
 
     static func open(_ dir: URL, _ identity: StudioIdentity, _ port: UInt16) -> (Studio, StudioServer) {
         let s = Studio(data: dir.appendingPathComponent("studio"), fingerprint: identity.fingerprint)
-        s.settings.port = port
+        // The older tests describe copying after the session; the ones about copying during it turn it on.
+        (s.settings.port, s.settings.copyWhileRecording, s.settings.finishAutomatically) = (port, false, false)
         s.startTicking()
         let server = StudioServer(studio: s, identity: identity)
         server.start()
@@ -179,6 +180,53 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(names, ["final-cut-multicam.fcpxml", "premiere.xml", "resolve-timeline.fcpxml"])
         let report = await rig.studio.report(version: "t")
         XCTAssertTrue(report.contains("Sim 1: simulated log line"))
+    }
+
+    /// Phone 1 has little storage: its files leave it during the recording. The other phone copies too, but steps aside when phone 1 falls behind.
+    @MainActor func testPhoneWithLittleStorageSendsStraightHereAndGoesFirst() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        let studio = rig.studio
+        (studio.settings.copyWhileRecording, studio.lagSeconds) = (true, 6)
+        try await rig.startSim(2, "--segment", "2", "--clip-bytes", "2000000", "--fault", "1:lose-receipt", "--fault", "1:hot")
+        let small = studio.cameras.first { $0.name == "Sim 1" }!, other = studio.cameras.first { $0.name == "Sim 2" }!
+        let on = await studio.setDirect(small, true)
+        XCTAssertTrue(on.ok)
+        try await rig.until("setting reported", 5) { small.direct }
+        func safe(_ c: Camera) -> Int { studio.transferList.filter { $0.deviceId == c.deviceId && $0.state == .verified }.count }
+        func listed() -> Int { small.manifests.values.reduce(0) { $0 + $1["clips"].array.count } }
+
+        let s = await studio.record("Small phone", studio.cameras)
+        try await rig.until("both copied while recording", 60) { safe(small) >= 5 && safe(other) >= 3 }
+        XCTAssertEqual(small.recState, .recording)
+        XCTAssertLessThan(listed(), studio.transferList.filter { $0.deviceId == small.deviceId }.count)
+        XCTAssertNil(studio.packUp)
+
+        try rig.say("offline 1 12")
+        try await rig.until("offline alert", 8) { studio.alerts.has(small.deviceId + "/offline") }
+        XCTAssertTrue(studio.alerts.active.first { $0.key == small.deviceId + "/offline" }!.message.contains("stores the footage itself"))
+        var before = safe(other)
+        try await rig.until("the other phone goes on meanwhile", 12) { safe(other) > before }
+        try await rig.until("the other phone steps aside", 25) { studio.transferList.contains { $0.deviceId == other.deviceId && $0.detail == "Waits for Sim 1, which has little storage" } }
+        try await rig.until("caught up", 60) { studio.waitingSeconds(small) <= 2 }
+        before = safe(other)
+        try await rig.until("the other phone copies again", 20) { safe(other) > before }
+
+        await studio.stop()
+        try await rig.until("says what is left", 5) { studio.packUp != nil }
+        try await rig.until("all here", 60) { studio.complete(studio.sessions[s.id]!) }
+        try await rig.until("phone is empty, also after a lost receipt", 40) { listed() == 0 }
+        let clips = studio.sessions[s.id]!.cameras.first { $0.deviceId == small.deviceId }!.clips
+        XCTAssertEqual(clips.map(\.seq), Array(1...clips.count)) // the timing of every file is still known
+        try await rig.until("drive checked", 10) { studio.destinationStatus == .ready }
+        let prepared = await studio.finishOnce()
+        XCTAssertTrue(prepared)
+        XCTAssertEqual(studio.packUp?.done, true)
+        XCTAssertTrue(studio.packUp?.text.contains("There is no DJ recording in them. Import it") == true, studio.packUp?.text ?? "")
+        let again = await studio.finishOnce()
+        XCTAssertFalse(again)
+        let exports = try studio.destination.resolve(s.folder, "exports"), folder = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: exports, includingPropertiesForKeys: nil).first)
+        XCTAssertTrue(try String(contentsOf: folder.appendingPathComponent("resolve-timeline.fcpxml"), encoding: .utf8).contains(String(format: "%06d.mp4", clips.count)))
     }
 
     @MainActor func testSavedSetupReturnsEveryCameraToItsOwnFormat() async throws {

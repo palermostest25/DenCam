@@ -56,7 +56,11 @@ The destination is recognised by a marker file with a random ID, not by its path
   audio/dj-master.wav
 ```
 
-**During a recording** copying is off by default. When it is on, Studio asks only for finished files, and the phone decides. It sends pieces of at most 512 KiB at a limited rate, and refuses while it is hot, low on battery, starting or stopping, or if a frame was dropped in the last minute.
+**During a recording** copying is on by default. Studio asks only for finished files, and the phone decides. It sends pieces of at most 512 KiB at a limited rate, and refuses while it is hot, low on battery, starting or stopping, or if a frame was dropped in the last minute.
+
+**A phone with little storage** (`direct`) records files of at most 15 seconds and deletes each one after its receipt. Its copies go first; when more than 30 seconds of footage wait on it, the other phones pause until it has caught up. Studio keeps the timing of deleted files, because its record is then the only one.
+
+**After the last copy** Studio looks for the DJ recording in the chosen folder. A file's end is the time it was last changed, its start follows from its length; the one that covers most of the session, and at least half, is taken. Then it lines up, cuts and exports into a new folder. Nothing is overwritten.
 
 ## Editors and OBS
 

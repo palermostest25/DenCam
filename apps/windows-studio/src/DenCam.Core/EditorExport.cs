@@ -46,12 +46,34 @@ public sealed class EditTimeline
         }
         foreach (var q in s.Cues ?? []) line.Markers.Add((zero + q, "Sync flash"));
         if (master is { } m) line.Master = new(m.Path, "DJ recording", 0, m.Length, 0, 0, line.Fps, null, true);
-        // An editor's timeline cannot begin before zero.
+        line.FromZero();
+        return line;
+    }
+
+    /// <summary>The part of the DJ recording that lies under the footage, in milliseconds from its beginning. Null when they do not meet.</summary>
+    public (double From, double Length)? Overlap()
+    {
+        if (Master is not { } m) return null;
+        var items = Tracks.SelectMany(t => t.Items).ToList();
+        double from = Math.Max(items.Min(i => i.Start), m.Start), to = Math.Min(items.Max(i => i.Start + i.Length), m.Start + m.Length);
+        return to - from < 1000 ? null : (from - m.Start, to - from);
+    }
+
+    /// <summary>Puts the cut piece where the whole recording was. The timeline then begins with the footage.</summary>
+    public void Use(string cut, (double From, double Length) part)
+    {
+        Master = Master! with { Path = cut, Start = Master.Start + part.From, Length = part.Length };
+        FromZero();
+    }
+
+    /// <summary>An editor's timeline cannot begin before zero.</summary>
+    void FromZero()
+    {
+        var line = this;
         var first = Math.Min(line.Tracks.SelectMany(t => t.Items).Min(i => i.Start), line.Master?.Start ?? double.PositiveInfinity);
         line.Tracks = [.. line.Tracks.Select(t => new Track(t.Name, [.. t.Items.Select(i => i with { Start = i.Start - first })]))];
         if (line.Master is { } d) line.Master = d with { Start = d.Start - first };
         line.Markers = [.. line.Markers.Select(k => (Math.Max(0, k.At - first), k.Text)).OrderBy(k => k.Item1)];
-        return line;
     }
 
     static int Length(double ms, int fps) => Math.Max(1, (int)(ms * fps / 1000 + 0.01));
@@ -211,8 +233,9 @@ public sealed class EditTimeline
 
 public sealed partial class Studio
 {
-    /// <summary>Writes timeline files that point at the verified copies. The footage itself is not touched and older exports are kept.</summary>
-    public async Task<(string Message, string? Folder)> ExportForEditorsAsync(SessionRecord s, (string Path, double Length)? master)
+    /// <summary>Writes timeline files that point at the verified copies. The footage itself is not touched and older exports are kept.
+    /// <paramref name="cut"/> writes a piece of the DJ recording (start and length in milliseconds) to a new file; it is used once an angle is lined up.</summary>
+    public async Task<(string Message, string? Folder)> ExportForEditorsAsync(SessionRecord s, (string Path, double Length)? master, Action<double, double, string>? cut = null)
     {
         var mine = Transfers.Where(t => t.SessionId == s.Id).ToList();
         try
@@ -221,10 +244,18 @@ public sealed partial class Studio
             if (EditTimeline.Create(s, files, master) is not { } line) return ("No copied footage can be reached. Copy the clips first and connect the drive.", null);
             var folder = Destination.Resolve(s.Folder, "exports", $"{DateTime.Now:yyyy-MM-dd_HHmmss}");
             Directory.CreateDirectory(folder);
+            var matched = s.Cameras.Any(c => c.AudioOffsetMs != null && ClipInfo.From(c.Manifest).Any(k => files.ContainsKey(k.ClipId)));
+            var isCut = false;
+            if (cut != null && matched && line.Overlap() is { } part)
+            {
+                var piece = Path.Combine(folder, "dj-recording-cut.wav");
+                try { await Task.Run(() => cut(part.From, part.Length, piece)); line.Use(piece, part); isCut = true; }
+                catch (Exception e) when (e is not OutOfMemoryException) { Log($"The DJ recording was not cut: {e.Message}"); File.Delete(piece); }
+            }
             foreach (var (name, text) in new[] { ("resolve-timeline.fcpxml", line.Fcpxml(false)), ("final-cut-multicam.fcpxml", line.Fcpxml(true)), ("premiere.xml", line.Premiere()) })
                 await File.WriteAllTextAsync(Path.Combine(folder, name), text);
             var left = mine.Count - files.Count;
-            return ("Files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? $" {left} clips are not copied yet and are missing from them." : "") + (master == null ? " There is no DJ recording in them." : ""), folder);
+            return ("Files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? $" {left} clips are not copied yet and are missing from them." : "") + (master == null ? " There is no DJ recording in them." : isCut ? " The DJ recording is lined up and cut to the footage." : !matched ? " The DJ recording could not be lined up with any camera, so it lies at the start, uncut." : " The DJ recording is not cut."), folder);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { return ($"The files could not be written: {e.Message}", null); }
     }

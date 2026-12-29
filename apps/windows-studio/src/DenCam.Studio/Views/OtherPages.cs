@@ -71,7 +71,7 @@ public sealed partial class SessionsPage : ListPage
     {
         var sessions = Core.Sessions.All;
         var transfers = Core.Transfers;
-        var now = string.Join('|', sessions.Select(s => $"{s.Id}{s.Active}{s.MasterAudio}{s.Cameras.Count}{s.Cameras.Sum(c => c.ManualOffsetMs + (c.AudioOffsetMs ?? 0))}{transfers.Count(t => t.SessionId == s.Id)}{transfers.Count(t => t.SessionId == s.Id && t.State == TransferState.Verified)}"));
+        var now = string.Join('|', sessions.Select(s => $"{s.Id}{s.Active}{s.MasterAudio}{s.FinishNote}{s.Cameras.Count}{s.Cameras.Sum(c => c.ManualOffsetMs + (c.AudioOffsetMs ?? 0))}{transfers.Count(t => t.SessionId == s.Id)}{transfers.Count(t => t.SessionId == s.Id && t.State == TransferState.Verified)}"));
         if (now == key && list.Children.Count > 0) return;
         key = now;
         list.Children.Clear();
@@ -112,19 +112,20 @@ public sealed partial class SessionsPage : ListPage
             Button("Import DJ recording", async () =>
             {
                 var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(App.Window.AppWindow.Id);
-                foreach (var e in MasterAudio.Extensions) picker.FileTypeFilter.Add(e);
-                if (await picker.PickSingleFileAsync() is { } f) await Ui.Tell("DJ recording", await MasterAudio.ImportAsync(Core, s, f.Path));
+                foreach (var e in DenCam.Core.Studio.AudioExtensions) picker.FileTypeFilter.Add(e);
+                if (await picker.PickSingleFileAsync() is { } f) await Ui.Tell("DJ recording", await Core.Audio!.ImportAsync(s, f.Path));
             }),
-            Button("Line up angles", async () => await Ui.Tell("Audio alignment", await MasterAudio.AlignAsync(Core, s))),
+            Button("Line up angles", async () => await Ui.Tell("Audio alignment", await Core.Audio!.AlignAsync(s))),
             Button("Export for editing", async () =>
             {
-                var r = await Core.ExportForEditorsAsync(s, await Task.Run(() => MasterAudio.Measure(Core, s)));
+                if (s.MasterAudio != null && s.Cameras.All(c => c.AudioOffsetMs == null)) await Core.Audio!.AlignAsync(s);
+                var r = await Task.Run(() => Core.PrepareAsync(s));
                 if (r.Folder == null) await Ui.Tell("Export for editing", r.Message);
-                else if (await Ui.Confirm("Export for editing", r.Message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.\n\nLine up the angles first; the files use those offsets.", "Show in Explorer", "Close")) Reveal(r.Folder);
+                else if (await Ui.Confirm("Export for editing", r.Message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.", "Show in Explorer", "Close")) Reveal(r.Folder);
             }, "ExportForEditing"),
             Button("Show in Explorer", async () => { if (folder != null && Directory.Exists(folder)) Reveal(folder); else await Ui.Tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected."); }));
         return Panel(Text(s.Name, bold: true), Text($"{s.Started.LocalDateTime:f}{(s.Active ? ", recording now" : "")}", "Muted"), rows,
-            Text(s.MasterAudio == null ? "Master audio: not imported. Record your set in Rekordbox, then import the file here." : $"Master audio: {s.MasterAudio}", "Muted"), actions);
+            Text(s.MasterAudio == null ? "Master audio: not imported. Record your set in Rekordbox, then import the file here, or choose the folder of your recordings in Settings." : $"Master audio: {s.MasterAudio}", "Muted"), Text(s.Active ? "" : s.FinishNote ?? "", "Ok"), actions);
     }
 }
 
@@ -142,7 +143,7 @@ public sealed partial class TransfersPage : ListPage
         Body.Children.Add(Panel(summary, total, drive, Row(pause,
             Button("Copy everything", () => { Core.PauseAll(false); Core.Enqueue(Core.Transfers); return Task.CompletedTask; }),
             Button("Change folder", async () => { await Ui.ChooseDestination(); }))));
-        Body.Children.Add(Text("Footage stays on the phones after copying. Delete it there from the Sessions page when you are sure.", "Muted"));
+        Body.Children.Add(Text("Footage stays on the phones after copying. Delete it there from the Sessions page when you are sure. Phones that send straight to this computer clear themselves.", "Muted"));
         Body.Children.Add(list);
         Refresh();
     }
@@ -237,6 +238,7 @@ public sealed partial class SettingsPage : ListPage
         Body.Children.Add(Panel(Text("Copying", bold: true), Toggle("Copy footage automatically after a session", s.AutoTransfer, v => s.AutoTransfer = v),
             Number("Phones copying at the same time", s.ParallelTransfers, 1, 4, v => s.ParallelTransfers = v), Button("Choose footage folder", async () => { await Ui.ChooseDestination(); })));
         CopyDuring(s, Save);
+        AfterRecording(s, Save, Toggle);
         ObsPanel(s, Save, Toggle);
         UpdatePanel(s, Toggle("Check when this page opens", s.CheckForUpdates, v => s.CheckForUpdates = v));
     }
@@ -244,13 +246,35 @@ public sealed partial class SettingsPage : ListPage
     void CopyDuring(StudioSettings s, Action save)
     {
         var limit = new ComboBox { Header = "At most, per phone", Width = 260 };
-        foreach (var v in new SortedSet<int> { 1, 3, 6, 12, s.CopyLimitMBps }) limit.Items.Add(new ComboBoxItem { Content = $"{v * 8} Mb/s", Tag = v });
+        foreach (var v in new SortedSet<int> { 0, 1, 3, 6, 12, s.CopyLimitMBps }) limit.Items.Add(new ComboBoxItem { Content = v == 0 ? "Automatic" : $"{v * 8} Mb/s", Tag = v });
         limit.SelectedItem = limit.Items.First(i => (int)((ComboBoxItem)i).Tag == s.CopyLimitMBps);
         limit.SelectionChanged += (_, _) => { s.CopyLimitMBps = (int)((ComboBoxItem)limit.SelectedItem).Tag; save(); };
         var on = new ToggleSwitch { Header = "Copy finished files during a recording", IsOn = s.CopyWhileRecording };
         limit.IsEnabled = s.CopyWhileRecording;
         on.Toggled += (_, _) => { limit.IsEnabled = s.CopyWhileRecording = on.IsOn; save(); };
-        Body.Children.Add(Panel(on, limit, Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame. Try it for a full set length before you rely on it.", "Muted")));
+        Body.Children.Add(Panel(on, limit, Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame, and catches up later. Try it for a full set length before you rely on it.", "Muted")));
+    }
+
+    void AfterRecording(StudioSettings s, Action save, Func<string, bool, Action<bool>, ToggleSwitch> toggle)
+    {
+        var on = toggle("Prepare everything for editing by itself", s.FinishAutomatically, v => s.FinishAutomatically = v);
+        AutomationProperties.SetAutomationId(on, "FinishAutomatically");
+        var where = Text("", "Muted");
+        Button none = null!;
+        void Show()
+        {
+            where.Text = s.DjFolder.Length == 0 ? "Folder of your DJ recordings: not chosen. Choose the one Rekordbox records into, and the right recording is found by its time." : $"Folder of your DJ recordings: {s.DjFolder}";
+            none.Visibility = s.DjFolder.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        none = Button("Do not look for it", () => { s.DjFolder = ""; save(); Show(); return Task.CompletedTask; });
+        Show();
+        Body.Children.Add(Panel(Text("After a recording", bold: true), on,
+            Text("Once all footage is on the drive, Studio lines the DJ recording up, cuts it to the footage and writes the files for DaVinci Resolve, Final Cut Pro and Premiere Pro. Then it tells you that you can pack up.", "Muted"),
+            where, Row(Button("Choose DJ folder", async () =>
+            {
+                var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(App.Window.AppWindow.Id) { CommitButtonText = "Look here" };
+                if (await picker.PickSingleFolderAsync() is { } folder) { s.DjFolder = folder.Path; save(); Show(); }
+            }, "ChooseDjFolder"), none)));
     }
 
     readonly TextBlock obsStatus = Text("");

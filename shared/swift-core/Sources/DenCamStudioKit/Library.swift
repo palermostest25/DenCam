@@ -13,6 +13,13 @@ public struct SessionCamera: Codable, Sendable, Equatable, Identifiable {
     public var id: String { deviceId }
     public var clips: [Clip] { manifest.map(Clip.all(in:)) ?? [] }
 
+    /// Clips that already left the phone stay in the record, which is the only place that knows their timing.
+    static func merged(_ old: JSON?, _ new: JSON) -> JSON {
+        let listed = Set(new["clips"].array.compactMap { $0["clipId"].string })
+        let gone = (old?["clips"].array ?? []).filter { c in c["clipId"].string.map { !listed.contains($0) } ?? false }
+        return gone.isEmpty ? new : new.with("clips", .array((gone + new["clips"].array).sorted { ($0["seq"].int ?? 0) < ($1["seq"].int ?? 0) }))
+    }
+
     public init(deviceId: String, name: String, folder: String, model: String) { self.deviceId = deviceId; self.name = name; self.folder = folder; self.model = model }
 }
 
@@ -21,6 +28,8 @@ public struct SessionRecord: Codable, Sendable, Equatable, Identifiable {
     public var stopped: Date?
     public var active = false, plannedMinutes = 0
     public var masterAudio: String?
+    /// What the last automatic preparation contained, and what it said.
+    public var finished: String?, finishNote: String?
     /// Sync flashes in milliseconds after the common start.
     public var cues: [Double]?
     public var cameras: [SessionCamera] = []
@@ -87,7 +96,7 @@ public final class Destination: @unchecked Sendable {
         #endif
     }
 
-    private static func bookmark(_ url: URL) -> Data? {
+    static func bookmark(_ url: URL) -> Data? {
         #if os(macOS)
         return (try? url.bookmarkData(options: .withSecurityScope)) ?? (try? url.bookmarkData())
         #else

@@ -32,7 +32,8 @@ private struct SessionCard: View {
             Text(session.name).font(.headline)
             Text(session.started.formatted(date: .complete, time: .shortened) + (session.active ? ", recording now" : "")).foregroundStyle(Ink.muted)
             ForEach(session.cameras) { c in row(c) }
-            Text(session.masterAudio.map { "Master audio: \($0)" } ?? "Master audio: not imported. Record your set in Rekordbox, then import the file here.").foregroundStyle(Ink.muted)
+            Text(session.masterAudio.map { "Master audio: \($0)" } ?? "Master audio: not imported. Record your set in Rekordbox, then import the file here, or choose the folder of your recordings in Settings.").foregroundStyle(Ink.muted)
+            if let note = session.finishNote, !session.active { Text(note).foregroundStyle(Ink.ok) }
             HStack {
                 Button("Import DJ recording") { Task {
                     let p = NSOpenPanel()
@@ -43,12 +44,11 @@ private struct SessionCard: View {
                 Button("Line up angles") { Task { await work("Audio alignment") { await MasterAudio.align(studio, session.id) } } }
                 Button("Export for editing") { Task {
                     working = true
-                    var master: (path: String, length: Double)?
-                    if let file = session.masterAudio, let u = try? studio.destination.resolve(session.folder, "audio", file), Storage.exists(u), let d = try? await AVURLAsset(url: u).load(.duration) { master = (u.path, d.seconds * 1000) }
-                    let r = await studio.exportForEditors(session.id, master: master)
+                    if session.masterAudio != nil, !session.cameras.contains(where: { $0.audioOffsetMs != nil }) { _ = await MasterAudio.align(studio, session.id) }
+                    let r = await MasterAudio.export(studio, session.id)
                     working = false
                     if let folder = r.folder {
-                        if await prompter.ask("Export for editing", r.message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.\n\nLine up the angles first; the files use those offsets.", action: "Show in Finder", cancel: "Close") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                        if await prompter.ask("Export for editing", r.message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.", action: "Show in Finder", cancel: "Close") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
                     } else { await prompter.tell("Export for editing", r.message) }
                 } }.accessibilityIdentifier("ExportForEditing")
                 Button("Show in Finder") { Task {
@@ -104,7 +104,7 @@ struct TransfersView: View {
                     Button("Change folder") { Task { await studio.pickDestination(prompter) } }
                 }
             }
-            Text("Footage stays on the phones after copying. Delete it there from the Sessions page when you are sure.").foregroundStyle(Ink.muted)
+            Text("Footage stays on the phones after copying. Delete it there from the Sessions page when you are sure. Phones that send straight to this Mac clear themselves.").foregroundStyle(Ink.muted)
             LazyVStack(spacing: 6) { ForEach(all) { row($0) } }
         }.navigationTitle("Transfers")
     }
@@ -176,10 +176,24 @@ struct SettingsView: View {
                 Stepper("Phones copying at the same time: \(studio.settings.parallelTransfers)", value: $studio.settings.parallelTransfers, in: 1...4)
                 Toggle("Copy finished files during a recording", isOn: $studio.settings.copyWhileRecording).accessibilityIdentifier("CopyWhileRecording")
                 if studio.settings.copyWhileRecording {
-                    Picker("At most, per phone", selection: $studio.settings.copyLimitMBps) { ForEach([1, 3, 6, 12], id: \.self) { Text("\($0 * 8) Mb/s").tag($0) } }.frame(maxWidth: 320)
-                    Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame. Try it for a full set length before you rely on it.").foregroundStyle(Ink.muted)
+                    Picker("At most, per phone", selection: $studio.settings.copyLimitMBps) { ForEach([0, 1, 3, 6, 12], id: \.self) { Text($0 == 0 ? "Automatic" : "\($0 * 8) Mb/s").tag($0) } }.frame(maxWidth: 320)
+                    Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame, and catches up later. Try it for a full set length before you rely on it.").foregroundStyle(Ink.muted)
                 }
                 Button("Choose footage folder") { Task { await studio.pickDestination(prompter) } }
+            }
+            Panel {
+                Text("After a recording").font(.headline)
+                Toggle("Prepare everything for editing by itself", isOn: $studio.settings.finishAutomatically).accessibilityIdentifier("FinishAutomatically")
+                Text("Once all footage is on the drive, Studio lines the DJ recording up, cuts it to the footage and writes the files for DaVinci Resolve, Final Cut Pro and Premiere Pro. Then it tells you that you can pack up.").foregroundStyle(Ink.muted)
+                Text(studio.settings.djFolder.isEmpty ? "Folder of your DJ recordings: not chosen. Choose the one Rekordbox records into, and the right recording is found by its time." : "Folder of your DJ recordings: \(studio.settings.djFolder)").foregroundStyle(Ink.muted).textSelection(.enabled)
+                HStack {
+                    Button("Choose DJ folder") { Task {
+                        let p = NSOpenPanel()
+                        (p.canChooseDirectories, p.canChooseFiles, p.prompt) = (true, false, "Look here")
+                        if await p.begin() == .OK, let u = p.url { studio.chooseDjFolder(u) }
+                    } }.accessibilityIdentifier("ChooseDjFolder")
+                    if !studio.settings.djFolder.isEmpty { Button("Do not look for it") { studio.chooseDjFolder(nil) } }
+                }
             }
             ObsPanel()
             UpdatePanel()

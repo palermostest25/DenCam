@@ -34,6 +34,9 @@ class SimCamera:
                 s["state"] = "INTERRUPTED"
         rf = self.dir / "receipts.json"
         self.receipts = set(json.loads(rf.read_text())) if rf.exists() else set()
+        gf = self.dir / "gone.json"
+        self.gone = set(json.loads(gf.read_text())) if gf.exists() else set()  # deleted from this phone after a verified copy
+        self.direct = False
         self.state, self.session, self.rec, self.error = "READY", None, None, None
         self.format = {"width": 1920, "height": 1080, "fps": 30, "codec": "h264", "bitrate": 16_000_000, "audio": True}
         self.mode, self.flags, self.seq, self.battery = "grid", ["SIMULATED"], 0, battery
@@ -164,7 +167,7 @@ class SimCamera:
     # ---- reports ----------------------------------------------------------------
     def capabilities(self):
         return {"type": "CAPABILITIES", "microphone": True,
-                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics"], "limitations": ["Simulated camera: no real footage"],
+                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct"], "limitations": ["Simulated camera: no real footage"],
                 "lenses": [{"id": "0", "name": "Simulated wide", "facing": "back", "minZoom": 1.0, "maxZoom": 8.0, "formats": [
                     {"width": 1920, "height": 1080, "fps": [30, 60], "codecs": ["h264", "hevc"]},
                     {"width": 3840, "height": 2160, "fps": [30, 60], "codecs": ["hevc"], "dynamicRanges": ["sdr", "hlg"]}]}],
@@ -188,7 +191,8 @@ class SimCamera:
                 "preview": {"mode": self.mode, "lastFrameAgeMs": now - self.last_preview if self.last_preview else None},
                 "transfers": {"active": len(self.uploads), "unverifiedClips": len(waiting), "unverifiedBytes": sum(c["bytes"] for c in waiting),
                               "held": self.hold()},
-                "flags": self.flags, "error": self.error, "lensId": "0", "zoom": 1.0, "rotation": 0, "segmentSeconds": self.segment_seconds}
+                "flags": self.flags, "error": self.error, "lensId": "0", "zoom": 1.0, "rotation": 0, "segmentSeconds": min(15, self.segment_seconds) if self.direct else self.segment_seconds,
+                "direct": self.direct}
 
     def hold(self):
         """Why copying during this recording has to wait, or None."""
@@ -196,7 +200,7 @@ class SimCamera:
             return None
         if self.state != "RECORDING" or self.mono() - self.rec["first"] < 1000:  # 10 s on real phones
             return "The recording is just starting or ending"
-        return "The phone is hot" if "hot" in self.faults else None
+        return "The phone is hot" if "hot" in self.faults and not self.direct else None
 
     def health(self):
         free = shutil.disk_usage(self.dir).free
@@ -213,10 +217,21 @@ class SimCamera:
 
     async def push_manifests(self):
         for sid, s in self.sessions.items():
-            await self._send({"type": "MANIFEST", "sessionId": sid, "studioId": self.studio["fingerprint"][:32], "corrupt": [], **s})
+            await self._send({"type": "MANIFEST", "sessionId": sid, "studioId": self.studio["fingerprint"][:32], "corrupt": [], **s,
+                              "clips": [c for c in s["clips"] if c["clipId"] not in self.gone]})
+
+    async def remove(self, ids):
+        for sid, s in self.sessions.items():
+            for c in s["clips"]:
+                if c["clipId"] in ids and c["clipId"] in self.receipts and c["clipId"] not in self.gone:
+                    self.gone.add(c["clipId"])
+                    (self.dir / sid / c["file"]).unlink(missing_ok=True)
+        self.save()
+        await self.push_manifests()
 
     def save(self):
         self.sessions_file.write_text(json.dumps(self.sessions))
+        (self.dir / "gone.json").write_text(json.dumps(sorted(self.gone)))
         (self.dir / "receipts.json").write_text(json.dumps(sorted(self.receipts)))
 
     # ---- commands ----------------------------------------------------------------
@@ -277,6 +292,8 @@ class SimCamera:
             if not 15 <= args["seconds"] <= 300:
                 raise Refused("BAD_REQUEST", "15 to 300 seconds")
             self.segment_seconds = args["seconds"]
+        elif a == "SET_DIRECT":
+            self.direct = args["on"]
         elif a == "SYNC_CUE":
             if self.state == "NOT_ARMED":
                 raise Refused("NOT_ARMED", "Camera is not armed")
@@ -301,7 +318,7 @@ class SimCamera:
         elif a == "LIST_CLIPS":
             return self.push_manifests()
         elif a == "TRANSFER":
-            if not any(c["clipId"] == args["clipId"] for c in self.sessions.get(sid, {}).get("clips", [])):
+            if args["clipId"] in self.gone or not any(c["clipId"] == args["clipId"] for c in self.sessions.get(sid, {}).get("clips", [])):
                 raise Refused("UNKNOWN_CLIP", "No such clip")
             if busy and not args.get("whileRecording"):
                 raise Refused("RECORDING", "Not possible while recording")
@@ -319,6 +336,7 @@ class SimCamera:
                 for c in s["clips"]:
                     if c["clipId"] in args["clipIds"] and c["clipId"] not in self.receipts:
                         raise Refused("NOT_VERIFIED", "Clip has no verified copy")
+            return self.remove(args["clipIds"])
         elif a == "DIAGNOSTICS":
             async def log():
                 return {"lines": [f"{self.name}: simulated log line"]}
@@ -443,9 +461,13 @@ class SimCamera:
             if m["type"] in ("CHUNK_ACK", "UPLOAD_STATUS") and m["offset"] == clip["bytes"]:
                 await conn.send({"type": "UPLOAD_END", "clipId": cid})
                 m, _ = await conn.recv()
-            if m["type"] == "VERIFIED" and m["sha256"] == clip["sha256"]:
+            if m["type"] == "VERIFIED" and "lose-receipt" in self.faults:
+                self.faults.discard("lose-receipt")
+            elif m["type"] == "VERIFIED" and m["sha256"] == clip["sha256"]:
                 self.receipts.add(cid)
                 self.save()
+                if self.direct:
+                    await self.remove([cid])
             else:
                 print(f"[{self.name}] upload {cid[:8]}: {m.get('code')}", flush=True)
         except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, proto.ProtocolError) as e:
@@ -465,7 +487,7 @@ async def main():
     p.add_argument("--segment", type=float, default=3.0)
     p.add_argument("--clip-bytes", type=int, default=600_000)
     p.add_argument("--fault", action="append", default=[], metavar="N:NAME",
-                   help="fail-start, interrupt, stall, corrupt-chunk, drop-transfer, freeze-preview, mute, hot")
+                   help="fail-start, interrupt, stall, corrupt-chunk, drop-transfer, freeze-preview, mute, hot, lose-receipt")
     p.add_argument("--battery", type=int, default=87)
     p.add_argument("--stdin", action="store_true", help="read 'offline N SECONDS' and 'pair URI' lines from stdin")
     a = p.parse_args()

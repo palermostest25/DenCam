@@ -73,6 +73,10 @@ public enum Clock {
     public var sessionId: String? { state?["sessionId"].string }
     /// Functions newer than protocol 1.0 are used only when the phone lists them.
     public func can(_ feature: String) -> Bool { capabilities?["features"].array.contains { $0.string == feature } ?? false }
+    /// Sends every file straight here and deletes it from the phone once it is verified. The phone keeps this setting.
+    public var direct: Bool { state?["direct"].bool == true }
+    /// The latest recording made this way; its files should all leave the phone.
+    @ObservationIgnored var directSession: String?
     public var armed: Bool { state?["armed"].bool == true }
     public func link(_ now: Int64 = Clock.now) -> Link { !connected || now - lastHeard > 12_000 ? .offline : now - lastHeard > 5_000 ? .stale : .online }
 
@@ -133,6 +137,7 @@ public enum TransferState: String, Sendable { case queued, active, paused, waiti
     @ObservationIgnored var sampleAt: Int64 = 0
     @ObservationIgnored var sampleBytes: Int64 = 0
     @ObservationIgnored var failures = 0
+    @ObservationIgnored var verifiedAt: Int64 = 0
     @ObservationIgnored var slowSince: Int64 = 0
     nonisolated public var id: String { clip.clipId }
     init(sessionId: String, deviceId: String, clip: Clip) { self.sessionId = sessionId; self.deviceId = deviceId; self.clip = clip }
@@ -150,9 +155,10 @@ public struct ObsSettings: Codable, Sendable, Equatable {
 }
 
 public struct StudioSettings: Codable, Sendable, Equatable {
-    public var name = Host.name, port = DenCam.defaultPort, autoTransfer = true, parallelTransfers = 2, plannedMinutes = 120
+    public var name = Host.name, port = DenCam.defaultPort, autoTransfer = true, parallelTransfers = 4, plannedMinutes = 120
     public var alertSound = true, lastSessionName = "", checkForUpdates = true
-    public var copyWhileRecording = false, copyLimitMBps = 3
+    public var copyWhileRecording = true, copyLimitMBps = 0 // 0 follows the bitrate of each phone
+    public var finishAutomatically = true, djFolder = "", djBookmark: Data?, revision = 2
     public var batteryWarning = 20, batteryCritical = 10, storageMargin = 15, muteWarnings = false
     public var shortcuts = false, setups: [SavedSetup] = [], obs = ObsSettings(), cueSound = false
     public var pictureFeed = false, feedPort: UInt16 = 47810, feedToken = ""
@@ -167,6 +173,10 @@ public struct StudioSettings: Codable, Sendable, Equatable {
         get(.alertSound, &alertSound); get(.lastSessionName, &lastSessionName); get(.checkForUpdates, &checkForUpdates)
         get(.copyWhileRecording, &copyWhileRecording); get(.copyLimitMBps, &copyLimitMBps); get(.batteryWarning, &batteryWarning); get(.batteryCritical, &batteryCritical)
         get(.storageMargin, &storageMargin); get(.muteWarnings, &muteWarnings); get(.shortcuts, &shortcuts); get(.setups, &setups); get(.obs, &obs); get(.cueSound, &cueSound)
+        get(.finishAutomatically, &finishAutomatically); get(.djFolder, &djFolder)
+        djBookmark = try? c.decodeIfPresent(Data.self, forKey: .djBookmark)
+        // Until 1.1 copying waited for the end of the session unless it was turned on. Now it is the normal way; turning it off again stays off.
+        if (try? c.decodeIfPresent(Int.self, forKey: .revision)) == nil { copyWhileRecording = true; copyLimitMBps = 0; if parallelTransfers == 2 { parallelTransfers = 4 } }
         get(.pictureFeed, &pictureFeed); get(.feedPort, &feedPort); get(.feedToken, &feedToken)
     }
 

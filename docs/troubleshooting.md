@@ -23,6 +23,10 @@ One page, no internet needed.
 | Copying fails again and again | Export on the phone: Android Export to Downloads (USB), iPhone Save to Files (USB-C drive or AirDrop). In Studio: Sessions > Import from a phone folder. Every file is checked |
 | A file is listed as `.corrupt` | The phone died while writing it. It cannot be played. All files before it are complete |
 | iPhone: DenCam does not open any more | The certificate expired or was revoked. Sign and install again *over* it with the same team and bundle ID; do not delete it. Recordings stay |
+| "Waits for ..., which has little storage" | Normal. That phone goes first; this one continues when it has caught up |
+| Seconds waiting on a phone keep growing | The Wi-Fi is too slow for it. Move it closer to the router or lower its format at the next start |
+| "Do not pack up yet" stays | It says which phone is missing. Open DenCam on it within reach of the Wi-Fi |
+| The DJ recording is not found | Settings > After a recording: choose the folder. The file must be saved and cover at least half of the session. Or import it in Sessions |
 | Copying during a recording waits | The phone puts the recording first: it is hot, low on battery, or dropped a frame in the last minute. It continues by itself, at the latest after the stop |
 | OBS cannot be reached | OBS open? Tools > WebSocket Server Settings: server on, same port and password. The recording on the phones does not need OBS |
 | Shortcut does nothing | Turn it on in Settings. If another program uses the same keys, Studio says so there |

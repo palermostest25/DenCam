@@ -9,7 +9,7 @@ import argparse, asyncio, contextlib, json, os, pathlib, subprocess, sys, tempfi
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dencam_ref.studio import RefStudio, mono  # noqa: E402
-from android_e2e import ffprobe, fresh_link, step  # noqa: E402
+from android_e2e import ffprobe, fresh_link, step, straight_to_studio  # noqa: E402
 from xcresult import collect  # noqa: E402
 
 ROOT, APP = pathlib.Path(__file__).resolve().parent.parent, "app.dencam.camera"
@@ -151,6 +151,9 @@ async def main():
     assert res["data"]["lines"]
     await link.wait(lambda c: sid in c.manifests and c.manifests[sid]["state"] == "COMPLETE", 20, "final list of files")
     await check_media(studio, link, sid)
+
+    step("Straight to Studio: a phone with little storage")
+    link = await straight_to_studio(studio, await relaunch(link))
 
     step("App killed while recording")
     link = await relaunch(link)

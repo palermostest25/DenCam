@@ -1,3 +1,6 @@
+#if os(macOS)
+import AVFoundation
+#endif
 import DenCamCore
 @testable import DenCamStudioKit
 import Foundation
@@ -152,8 +155,45 @@ final class UnitTests: XCTestCase {
         let s = try JSONDecoder().decode(StudioSettings.self, from: Data(#"{"port": 5000, "future": 1}"#.utf8))
         XCTAssertEqual(s.port, 5000)
         XCTAssertEqual(s.plannedMinutes, 120)
-        XCTAssertFalse(s.copyWhileRecording)
+        // Copying during a recording became the normal way once; turning it off afterwards stays.
+        var old = try JSONDecoder().decode(StudioSettings.self, from: Data(#"{"copyWhileRecording": false, "copyLimitMBps": 3, "parallelTransfers": 2}"#.utf8))
+        XCTAssertTrue(old.copyWhileRecording && old.copyLimitMBps == 0 && old.parallelTransfers == 4)
+        old.copyWhileRecording = false
+        XCTAssertFalse(try JSONDecoder().decode(StudioSettings.self, from: JSONEncoder().encode(old)).copyWhileRecording)
     }
+
+    #if os(macOS)
+    /// A ramp, so that every sample says where it came from.
+    private func ramp(_ url: URL, seconds: Int) throws {
+        let f = AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 2)!, b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(seconds * 8000))!
+        b.frameLength = b.frameCapacity
+        for c in 0..<2 { for i in 0..<Int(b.frameLength) { b.floatChannelData![c][i] = Float(i) / Float(b.frameLength) } }
+        try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 8000, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]).write(from: b)
+    }
+
+    func testDjRecordingIsFoundByItsTimeAndCutExactly() throws {
+        let dir = try Repo.temp(), sub = dir.appendingPathComponent("2026"), from = Date().addingTimeInterval(-600), to = from.addingTimeInterval(60)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        for (name, end) in [("before.wav", from.addingTimeInterval(-5)), ("partly.wav", from.addingTimeInterval(20)), ("set.wav", to.addingTimeInterval(20)), ("later.wav", to.addingTimeInterval(200))] {
+            let u = sub.appendingPathComponent(name)
+            try ramp(u, seconds: 100)
+            try FileManager.default.setAttributes([.modificationDate: end], ofItemAtPath: u.path)
+        }
+        try Data("x".utf8).write(to: sub.appendingPathComponent("notes.txt"))
+        XCTAssertEqual(MasterAudio.find(in: dir, from: from, to: to)?.lastPathComponent, "set.wav")
+        XCTAssertNil(MasterAudio.find(in: dir, from: from.addingTimeInterval(-7200), to: from.addingTimeInterval(-3600)))
+
+        let out = dir.appendingPathComponent("cut.wav")
+        try MasterAudio.cut(sub.appendingPathComponent("set.wav"), from: 20_000, length: 30_000, to: out)
+        let f = try AVAudioFile(forReading: out), b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length))!
+        try f.read(into: b)
+        XCTAssertEqual(f.length, 240_000)
+        XCTAssertEqual(f.fileFormat.settings[AVLinearPCMBitDepthKey] as? Int, 24)
+        XCTAssertEqual(b.floatChannelData![1][0], 0.2, accuracy: 1e-5)
+        XCTAssertEqual(b.floatChannelData![0][239_999], 0.5, accuracy: 1e-5)
+        XCTAssertThrowsError(try MasterAudio.cut(sub.appendingPathComponent("set.wav"), from: 200_000, length: 1000, to: dir.appendingPathComponent("none.wav")))
+    }
+    #endif
 
     /// The same session as in the Windows test; both Studios must place every clip on the same frame.
     @MainActor func testEditorTimeline() async throws {

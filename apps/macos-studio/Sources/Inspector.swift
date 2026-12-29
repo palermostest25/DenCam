@@ -49,6 +49,10 @@ struct Inspector: View {
                     Button(camera.recState == .recording ? "Stop this camera" : "Record this camera") { Task { await record() } }.disabled(!online || ![.recording, .ready, .complete].contains(camera.recState))
                 }
                 TextField("Name", text: $name).textFieldStyle(.roundedBorder).disabled(locked).onSubmit { rename() }
+                if camera.can("direct") {
+                    Toggle("Send footage straight to this Mac", isOn: Binding(get: { camera.direct }, set: { on in Task { let o = await studio.setDirect(camera, on); note = o.ok ? "" : o.message ?? o.code ?? "The camera refused" } })).disabled(!online).accessibilityIdentifier("SendDirect")
+                    Text("For a phone with little storage. Full quality in files of 15 seconds. Each one is sent at once and deleted from the phone when this computer has checked its copy. If the connection stops, the phone stores the footage until it is back. It comes first: other phones pause their copying when it falls behind.").font(.callout).foregroundStyle(Ink.muted)
+                }
                 Group {
                     Picker("Lens", selection: Binding(get: { camera.state?["lensId"].string ?? "" }, set: { send("SET_CAMERA", ["lensId": JSON($0)]) })) {
                         ForEach(camera.capabilities?["lenses"].array ?? [], id: \.["id"].string) { Text($0["name"].string ?? "Lens").tag($0["id"].string ?? "") }
@@ -61,7 +65,7 @@ struct Inspector: View {
                     Toggle("Scratch audio", isOn: Binding(get: { audio }, set: { if let f = camera.format { send("SET_FORMAT", f.json(audio: $0)) } })).disabled(camera.capabilities?["microphone"].bool != true)
                     if camera.can("segment-length"), let length = camera.state?["segmentSeconds"].int {
                         Picker("File length", selection: Binding(get: { length }, set: { send("SET_SEGMENT", ["seconds": JSON($0)]) })) { ForEach(Set([30, 60, 120, 300, length]).sorted(), id: \.self) { Text($0 < 60 ? "\($0) s" : "\($0 / 60) min").tag($0) } }
-                            .help("If a phone loses power, only the file being written is lost.")
+                            .disabled(camera.direct).help("If a phone loses power, only the file being written is lost.")
                     }
                     Picker("Extra rotation", selection: $turn) { ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) } }.onChange(of: turn) { _, d in send("SET_ORIENTATION", ["degrees": JSON(d)]) }
                 }.disabled(locked)

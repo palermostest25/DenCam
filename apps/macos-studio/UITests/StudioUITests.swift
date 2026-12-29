@@ -63,6 +63,10 @@ final class StudioUITests: XCTestCase {
         app.buttons["Close"].firstMatch.click()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sim 1'")).firstMatch.click()
         text("Camera settings")
+        press("SendDirect")
+        let direct = app.descendants(matching: .any).matching(identifier: "SendDirect").firstMatch
+        expectation(for: NSPredicate(format: "value == 1"), evaluatedWith: direct)
+        waitForExpectations(timeout: 10)
         Thread.sleep(forTimeInterval: 6)
         shot("4-recording")
         press("RecordAll")
@@ -72,6 +76,9 @@ final class StudioUITests: XCTestCase {
         shot("6-transfers")
         text("clips copied and verified", 90)
         shot("7-verified")
+        press("NavCameras")
+        text("You can pack up", 40)
+        shot("7a-pack-up")
         press("NavSessions")
         text("segments verified")
         shot("8-sessions")
@@ -83,8 +90,10 @@ final class StudioUITests: XCTestCase {
         shot("9-settings")
         press("ObsEnabled")
         text("OBS", 5)
-        app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -1200)
-        shot("9a-settings-more")
+        for i in 0..<2 {
+            app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -600)
+            shot(i == 0 ? "9a-settings-more" : "9b-settings-end")
+        }
         press("NavDiagnostics")
         shot("10-diagnostics")
     }

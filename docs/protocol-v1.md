@@ -1,6 +1,6 @@
 # DenCam protocol v1
 
-Current version: **1.1**. Changes since 1.0 are listed at the end.
+Current version: **1.2**. Changes since 1.0 are listed at the end.
 
 Normative description of what travels between **DenCam Camera** (phone, TCP client) and **DenCam Studio**
 (desktop, TCP server). Machine-readable message shapes are in [`protocol/schemas`](../protocol/schemas),
@@ -97,6 +97,7 @@ All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown re
 | `PREPARE` | `plannedMinutes` | RESULT data: `{ready, issues:[{code,severity,message}]}` |
 | `SET_FORMAT` | `width,height,fps,codec,bitrate,audio`, `dynamicRange?` | only values from CAPABILITIES; never while recording. `dynamicRange` is `sdr` (default), `hlg` or `log`; the last two need `hevc` |
 | `SET_SEGMENT` | `seconds` 15–300 | length of the files; refused while recording |
+| `SET_DIRECT` | `on` | *Sending straight to Studio*; also during a recording, where the file length changes with the next take |
 | `SET_CAMERA` | `lensId?`, `zoom?` | lens change refused while recording |
 | `SET_EXPOSURE` | `mode: auto\|locked`, `ev?` | |
 | `SET_FOCUS` | `mode: auto\|locked\|point`, `x?`,`y?` | 0–1 in displayed upright preview coordinates |
@@ -128,7 +129,7 @@ Studio pings about every 1.5 s. No traffic for 5 s = stale, 12 s = offline. A ph
 
 ### Copying during a recording
 
-Off unless the operator turns it on. Without `whileRecording: true` the phone refuses `TRANSFER` with `RECORDING` while recording.
+The operator can turn it off in Studio. Without `whileRecording: true` the phone refuses `TRANSFER` with `RECORDING` while recording.
 With it, the recorder still has priority and the phone alone decides:
 
 - It sends at most `maxBytesPerSec` on average, in chunks of at most 512 KiB.
@@ -136,6 +137,19 @@ With it, the recorder still has priority and the phone alone decides:
 - `STATE.transfers.held` carries the reason in words, or `null`.
 
 Studio waits 30 s after `RECORDER_PRIORITY` or a connection closed during a recording and does not count it as a failed copy.
+
+### Sending straight to Studio
+
+For a phone with little storage. The phone keeps the setting (`STATE.direct`); its owner or Studio can change it.
+
+- The phone still records complete files, at full quality, into its own storage. Files are at most 15 seconds long; `STATE.segmentSeconds` reports the length in use.
+- After the `VERIFIED` receipt for a clip is journaled, the phone deletes that clip by itself and sends `MANIFEST` again. Without a receipt nothing is deleted, so a lost link only means that files collect on the phone until it is back.
+- Copying gives way to the recorder only in the first 10 seconds and while the recording ends, at `critical` heat, and for 10 seconds after a dropped frame. The last two do not apply when less than 3 minutes of storage are left, because a full phone ends the take.
+- `estimatedMinutesRemaining` is how long the phone could go on without Studio.
+- Studio requests these clips first. When more than 30 seconds of footage wait on such a phone, copies from other phones pause until it has caught up. After `RECORDER_PRIORITY` or a lost connection it asks again after 3 seconds.
+- A verified clip that the running session's manifest still lists 20 seconds later means that the receipt got lost. Studio requests it again and answers with `VERIFIED` once it has checked its own file.
+
+Studio keeps the entries of clips that later manifests no longer list: they are the only record of their timing.
 
 ### Messages
 
@@ -155,9 +169,10 @@ File names are built by Studio from IDs and sanitised labels: characters outside
 
 ## 8. Versions
 
-A minor version only adds fields, values for new fields, or actions. Peers ignore what they do not know, so 1.0 and 1.1 work together.
+A minor version only adds fields, values for new fields, or actions. Peers ignore what they do not know, so 1.0, 1.1 and 1.2 work together.
 Studio offers a new function only when the phone lists it in `CAPABILITIES.features`.
 
 | Version | Added |
 | --- | --- |
+| 1.2 | Feature `direct`; action `SET_DIRECT`; `STATE.direct` |
 | 1.1 | `CAPABILITIES.features` (`cue`, `copy-while-recording`, `segment-length`, `live-preview`, `diagnostics`); actions `SYNC_CUE`, `SET_SEGMENT`; `dynamicRange` in formats and clips, `dynamicRanges` in capabilities; preview mode `live`; `whileRecording` and `maxBytesPerSec` for `TRANSFER`; `STATE.segmentSeconds`, `STATE.transfers.held` |

@@ -222,7 +222,10 @@ struct Home: View {
                 Fact("Free space", Readable.size(Double(c.freeBytes)) + (c.minutesLeft.map { ", about " + Readable.minutes($0) } ?? ""))
                 Fact("Temperature", CameraController.thermal.capitalized, ["serious", "critical"].contains(CameraController.thermal) ? Ink.rec : Ink.text)
                 if c.stats.dropped > 0 { Fact("Dropped frames", "\(c.stats.dropped)", Ink.warn) }
-                if !c.client.uploads.isEmpty { Fact("Copying to Studio", "\(c.client.uploads.count) active") }
+                if c.settings.direct {
+                    let waiting = c.sessions.reduce(0) { n, s in n + s.present.filter { !s.verified.contains($0.clipId) }.count }
+                    Fact("Straight to Studio", waiting == 0 ? "nothing waiting" : "\(waiting) files waiting", waiting > 4 ? Ink.warn : Ink.text)
+                } else if !c.client.uploads.isEmpty { Fact("Copying to Studio", "\(c.client.uploads.count) active") }
             }
         }
         .alert("Stop this camera?", isPresented: $ask) {
@@ -329,7 +332,8 @@ struct Recordings: View {
                     Note(Date(timeIntervalSince1970: Double(s.startedUtcMs) / 1000).formatted(date: .abbreviated, time: .shortened))
                     Fact("Length", Readable.clock(s.clips.reduce(0) { $0 + Double($1.durationMs) }))
                     Fact("Segments", "\(s.present.count), \(Readable.size(s.present.reduce(0) { $0 + Double($1.bytes) }))")
-                    Fact("Copied and verified", "\(safe) of \(s.present.count)", safe == s.present.count && safe > 0 ? Ink.ok : Ink.text)
+                    if !s.deleted.isEmpty { Fact("Moved to Studio", "\(s.deleted.count) of \(s.clips.count)", Ink.ok) }
+                    if !s.present.isEmpty || s.deleted.isEmpty { Fact("Copied and verified", "\(safe) of \(s.present.count)", safe == s.present.count && safe > 0 ? Ink.ok : Ink.text) }
                     if s.state == .interrupted { Note("This recording was interrupted. The segments listed are complete.", Ink.warn) }
                     ForEach(s.corrupt, id: \.file) { Note("\($0.file): \($0.reason)", Ink.warn) }
                     if !s.state.busy, !s.present.isEmpty {

@@ -33,6 +33,15 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public private(set) var cueAt: Int64?
     /// What only the app can see: laptop power and similar.
     @ObservationIgnored public var hostConditions: (() -> [Condition])?
+    @ObservationIgnored private var yielding: String?
+    /// From this much waiting footage on, a phone with little storage gets the network for itself.
+    @ObservationIgnored var lagSeconds = 30
+    /// The DJ recording or the edit files of a finished session are being prepared.
+    public internal(set) var finishing = false
+    @ObservationIgnored var finisher: Task<Void, Never>?
+    @ObservationIgnored var finishLog = ""
+    /// Told once when a session is complete on the drive: title and text.
+    @ObservationIgnored public var finishedNotice: ((String, String) -> Void)?
     public var settings: StudioSettings { didSet { if settings != oldValue { save(settings, "settings.json") } } }
 
     @ObservationIgnored public let fingerprint: String
@@ -65,6 +74,9 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     }
 
     public func startTicking() {
+        #if os(macOS)
+        startFinishing()
+        #endif
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -76,6 +88,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
 
     public func shutDown() {
         ticker?.cancel()
+        finisher?.cancel()
         dropConnections()
     }
 
@@ -86,7 +99,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public var sessionList: [SessionRecord] { sessions.values.sorted { $0.started > $1.started } }
     public var transferList: [Transfer] { transfers.values.sorted { ($0.sessionId, $0.deviceId, $0.clip.seq) < ($1.sessionId, $1.deviceId, $1.clip.seq) } }
     public func camera(_ deviceId: String) -> Camera? { cameras.first { $0.deviceId == deviceId } }
-    public var working: Bool { activeSession != nil || transfers.values.contains { $0.state == .active } }
+    public var working: Bool { activeSession != nil || finishing || transfers.values.contains { $0.state == .active } }
 
     static let clockFormat: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm:ss"; return f }()
     public func log(_ line: String) {
@@ -394,6 +407,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     // MARK: Reports from cameras
 
     private func onState(_ c: Camera) {
+        if c.busy, c.direct { c.directSession = c.sessionId }
         guard c.busy, let sid = c.sessionId, let e = sessions[sid]?.cameras.first(where: { $0.deviceId == c.deviceId }) else { return }
         if !e.started, c.recState == .recording { update(sid, camera: c.deviceId) { $0.started = true; $0.startMessage = "" } }
         // The operator already stopped this take while the phone was out of reach.
@@ -411,7 +425,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         let adopted = !sessions[sid]!.cameras.contains { $0.deviceId == c.deviceId }
         ensure(sid, c)
         update(sid, camera: c.deviceId) { e in
-            e.manifest = m
+            e.manifest = SessionCamera.merged(e.manifest, m)
             if adopted { e.started = true }
             if e.stopRequested, ["COMPLETE", "INTERRUPTED"].contains(m["state"].string) { e.stopConfirmed = true }
         }
@@ -425,7 +439,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         for clip in clips where transfers[clip.clipId] == nil {
             let t = Transfer(sessionId: sid, deviceId: deviceId, clip: clip), memo = memory[clip.clipId]
             t.path = memo?.path
-            t.state = memo.flatMap { TransferState(rawValue: $0.state) } ?? (settings.autoTransfer ? .queued : .paused)
+            t.state = memo.flatMap { TransferState(rawValue: $0.state) } ?? (settings.autoTransfer || camera(deviceId)?.direct == true ? .queued : .paused)
             if t.state == .verified { t.received = clip.bytes }
             transfers[clip.clipId] = t
         }
@@ -447,17 +461,38 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     }
     private func cancel(_ t: Transfer) { if let c = camera(t.deviceId) { Task { await command(c, "CANCEL_TRANSFER", ["clipId": JSON(t.clip.clipId)], session: t.sessionId) } } }
 
+    /// For a phone with little storage: its footage goes first and leaves the phone once it is verified here.
+    @discardableResult public func setDirect(_ c: Camera, _ on: Bool) async -> Outcome {
+        let o = await command(c, "SET_DIRECT", ["on": JSON(on)])
+        if o.ok, on, c.busy { enqueue(transfers.values.filter { $0.deviceId == c.deviceId && $0.sessionId == c.sessionId }) }
+        return o
+    }
+
+    /// A direct phone still lists a file that is verified here: its receipt got lost. Asking again makes Studio check its own copy and repeat the receipt.
+    private func repeatLostReceipts(_ now: Int64) {
+        for c in cameras where c.direct && c.connected {
+            guard let sid = c.directSession, let clips = c.manifests[sid]?["clips"].array else { continue }
+            for id in clips.compactMap({ $0["clipId"].string }) { if let t = transfers[id], t.state == .verified, now - t.verifiedAt > 20_000 { set(t, .queued) } }
+        }
+    }
+
     private func schedule(_ now: Int64) {
+        repeatLostReceipts(now)
         for t in transfers.values where t.state == .active && now > t.deadline { retry(t, "No data arrived", now) }
-        let pending = transfers.values.filter { [.queued, .waiting].contains($0.state) }.sorted { ($0.clip.seq, $0.deviceId) < ($1.clip.seq, $1.deviceId) }
+        let direct = Set(cameras.filter { $0.direct && $0.connected }.map(\.deviceId))
+        let pending = transfers.values.filter { [.queued, .waiting].contains($0.state) }.sorted { (direct.contains($0.deviceId) ? 0 : 1, $0.clip.seq, $0.deviceId) < (direct.contains($1.deviceId) ? 0 : 1, $1.clip.seq, $1.deviceId) }
+        // Every phone copies at once, but one with little storage must not fall behind: the others step aside until it has caught up.
+        let behind = cameras.first { c in direct.contains(c.deviceId) && !transfersPaused && destinationStatus == .ready && c.state?["transfers"]["held"].string == nil && waitingSeconds(c) > (yielding == c.deviceId ? lagSeconds / 2 : lagSeconds) }
+        yielding = behind?.deviceId
+        let yield = behind.map { "Waits for \($0.name), which has little storage" }
+        if let yield { for t in transfers.values where t.state == .active && !direct.contains(t.deviceId) { set(t, .waiting, yield); cancel(t) } }
         guard !pending.isEmpty else { return }
-        let recording = recordingNow, gentle = recording && settings.copyWhileRecording
-        let blocked = transfersPaused ? "Paused" : recording && !gentle ? "Waits until recording ends" : destinationStatus.blocks
+        let recording = recordingNow
         let running = transfers.values.filter { $0.state == .active }
-        var active = running.count, used = Set(running.map(\.deviceId))
+        var active = running.count { !direct.contains($0.deviceId) }, used = Set(running.map(\.deviceId))
         for t in pending {
-            let c = camera(t.deviceId)
-            var why = blocked
+            let c = camera(t.deviceId), straight = direct.contains(t.deviceId), gentle = recording && (settings.copyWhileRecording || straight)
+            var why = transfersPaused ? "Paused" : recording && !gentle ? "Waits until recording ends" : destinationStatus.blocks ?? (straight ? nil : yield)
             if why == nil, c?.connected != true { why = "Waits for the camera" }
             if why == nil, gentle, let c { why = holdBack(c) }
             if why == nil, now < t.notBefore { why = t.detail }
@@ -467,11 +502,12 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
                 continue
             }
             if t.state != .queued || !t.detail.isEmpty { t.state = .queued; t.detail = "" }
-            guard active < settings.parallelTransfers, used.insert(t.deviceId).inserted, let c else { continue }
-            active += 1
+            guard straight || active < settings.parallelTransfers, used.insert(t.deviceId).inserted, let c else { continue }
+            if !straight { active += 1 }
             t.state = .active
             (t.deadline, t.sampleAt, t.sampleBytes, t.slowSince) = (now + 15_000, now, t.received, 0)
-            let limit = JSON(Int64(max(1, settings.copyLimitMBps)) * 1_000_000)
+            // By itself: three times the speed at which the phone fills up, so that it can catch up after a lost connection.
+            let limit = JSON(max(Int64(settings.copyLimitMBps) * 1_000_000, straight || settings.copyLimitMBps == 0 ? max(6_000_000, (c.state?["format"]["bitrate"].int ?? 0) / 8 * 3) : 0))
             Task {
                 let o = await command(c, "TRANSFER", ["clipId": JSON(t.clip.clipId), "whileRecording": JSON(gentle), "maxBytesPerSec": limit], session: t.sessionId)
                 guard !o.ok, t.state == .active else { return }
@@ -487,14 +523,14 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         guard c.busy else { return nil }
         if !c.can("copy-while-recording") { return "Waits until recording ends" }
         if let held = c.state?["transfers"]["held"].string { return "Recording first: \(held)" }
-        if (c.clock?.uncertainty ?? 999) > 100 { return "Recording first: the connection is weak" }
+        if !c.direct, (c.clock?.uncertainty ?? 999) > 100 { return "Recording first: the connection is weak" }
         return nil
     }
 
     private func retry(_ t: Transfer, _ why: String, _ now: Int64) {
         guard t.state == .active else { return }
         if recordingNow { // giving way to the recorder is not a failure
-            t.notBefore = now + 30_000
+            t.notBefore = now + (camera(t.deviceId)?.direct == true ? 3_000 : 30_000)
             set(t, .waiting, why)
             return log("Transfer \(t.clip.file) waits: \(why)")
         }
@@ -560,6 +596,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     private func verified(_ c: FrameChannel, _ t: Transfer, _ url: URL, _ s: SessionRecord, _ e: SessionCamera) async throws {
         t.path = url.path
         t.received = t.clip.bytes
+        t.verifiedAt = Clock.now
         set(t, .verified)
         _ = await writer.write(sessions[s.id]?.cameras.first { $0.deviceId == e.deviceId }?.manifest ?? .null, destination, [s.folder, "cameras", e.folder, "camera-manifest.json"])
         writeSessionFile(s.id)
@@ -623,6 +660,12 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         return "\(copied) imported, \(skipped) already there, \(bad) missing or damaged"
     }
 
+    /// Footage of the latest recording that a direct phone still holds.
+    public func waitingSeconds(_ c: Camera) -> Int {
+        guard let sid = c.directSession else { return 0 }
+        return Int(transfers.values.filter { $0.deviceId == c.deviceId && $0.sessionId == sid && $0.state != .verified }.reduce(0) { $0 + $1.clip.durationMs } / 1000)
+    }
+
     // MARK: Supervision
 
     public func refreshDestination() async {
@@ -658,7 +701,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             let expected = entry.map { $0.started && !$0.stopRequested } ?? false, link = c.link(now), state = c.state ?? .null, health = c.health ?? .null
             if link == .offline {
                 if let entry, entry.stopRequested, !entry.stopConfirmed { add("stop", .critical, "Stop is not confirmed. Stop it on the phone, or bring it back into range.") }
-                else if expected || c.busy { add("offline", .critical, "Connection lost while recording. The phone keeps recording locally; its current state is unknown.") }
+                else if expected || c.busy { add("offline", .critical, c.direct ? "Connection lost while recording. The phone keeps recording and stores the footage itself\(health["estimatedMinutesRemaining"].int.map { ", with room for about \($0) minutes" } ?? ""). Bring it back into range." : "Connection lost while recording. The phone keeps recording locally; its current state is unknown.") }
                 continue
             }
             if link == .stale { add("stale", .warning, "No status for \((now - c.lastHeard) / 1000) s") }
@@ -685,7 +728,12 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
                 battery[c.deviceId] = level
                 if level > .info { add("battery", level, "Battery at \(percent) % and not charging") }
             } else { battery[c.deviceId] = nil }
-            if let minutes = health["estimatedMinutesRemaining"].int {
+            if c.direct {
+                // Free space hardly matters here; what counts is whether the footage leaves the phone as fast as it is made.
+                let behind = waitingSeconds(c), room = health["estimatedMinutesRemaining"].int
+                if let room, room < 3, c.busy { add("storage", .critical, "Footage does not leave the phone fast enough, and it has room for only about \(room) minutes. Move it closer to the router.") }
+                else if behind > 60 { add("behind", .warning, "\(behind) seconds of footage still wait on the phone. They are safe there, but sending does not keep up.") }
+            } else if let minutes = health["estimatedMinutesRemaining"].int {
                 if minutes < 10 { add("storage", .critical, "About \(minutes) minutes of storage left") }
                 else if Double(minutes) < max(planned, 0) + Double(settings.storageMargin) { add("storage", .warning, "About \(minutes) minutes of storage left, less than planned") }
             }
@@ -700,7 +748,8 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             if let sid = c.sessionId, let m = c.manifests[sid], !m["corrupt"].array.isEmpty { add("corrupt", .critical, "The last segment was damaged. Earlier segments are safe.") }
         }
         let pending = transfers.values.filter { ![.verified, .paused].contains($0.state) }
-        if !pending.isEmpty, session == nil || settings.copyWhileRecording, destinationStatus != .ready {
+        let straight = cameras.contains { $0.direct && $0.connected }
+        if straight || !pending.isEmpty && (session == nil || settings.copyWhileRecording), destinationStatus != .ready {
             let message = switch destinationStatus {
             case .notChosen: "Choose where to save footage."
             case .wrongDrive: "A different drive is connected at the saved location. Nothing is written to it."

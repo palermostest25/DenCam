@@ -6,7 +6,8 @@
     "copy-while-recording",
     "segment-length",
     "live-preview",
-    "diagnostics"
+    "diagnostics",
+    "direct"
   ],
   "limitations": [
     "Simulated camera: no real footage"

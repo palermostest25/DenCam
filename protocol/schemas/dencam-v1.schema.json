@@ -661,6 +661,9 @@
     },
     "segmentSeconds": {
      "type": "integer"
+    },
+    "direct": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -1101,7 +1104,8 @@
       "DELETE_VERIFIED",
       "DIAGNOSTICS",
       "SYNC_CUE",
-      "SET_SEGMENT"
+      "SET_SEGMENT",
+      "SET_DIRECT"
      ]
     },
     "args": {

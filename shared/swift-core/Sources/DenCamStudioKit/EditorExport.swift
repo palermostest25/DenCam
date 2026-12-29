@@ -32,7 +32,26 @@ public struct EditTimeline: Sendable {
         }
         for q in s.cues ?? [] { markers.append((zero + q, "Sync flash")) }
         if let master { self.master = Item(path: master.path, name: "DJ recording", start: 0, length: master.length, width: 0, height: 0, fps: fps, range: nil, audio: true) }
-        // An editor's timeline cannot begin before zero.
+        fromZero()
+    }
+
+    /// The part of the DJ recording that lies under the footage, in milliseconds from its beginning. Nil when they do not meet.
+    func overlap() -> (from: Double, length: Double)? {
+        guard let m = master else { return nil }
+        let items = tracks.flatMap(\.items), from = max(items.map(\.start).min()!, m.start), to = min(items.map { $0.start + $0.length }.max()!, m.start + m.length)
+        return to - from < 1000 ? nil : (from - m.start, to - from)
+    }
+
+    /// Puts the cut piece where the whole recording was. The timeline then begins with the footage.
+    mutating func use(cut path: String, _ part: (from: Double, length: Double)) {
+        master?.path = path
+        master?.start += part.from
+        master?.length = part.length
+        fromZero()
+    }
+
+    /// An editor's timeline cannot begin before zero.
+    private mutating func fromZero() {
         let first = min(tracks.flatMap(\.items).map(\.start).min()!, self.master?.start ?? .infinity)
         for t in tracks.indices { for i in tracks[t].items.indices { tracks[t].items[i].start -= first } }
         self.master?.start -= first
@@ -172,26 +191,33 @@ public struct EditTimeline: Sendable {
 
 extension Studio {
     /// Writes timeline files that point at the verified copies. The footage itself is not touched and older exports are kept.
-    public func exportForEditors(_ sid: String, master: (path: String, length: Double)?) async -> (message: String, folder: URL?) {
+    /// `cut` writes a piece of the DJ recording (start and length in milliseconds) to a new file; it is used once an angle is lined up.
+    public func exportForEditors(_ sid: String, master: (path: String, length: Double)?, cut: (@Sendable (Double, Double, URL) throws -> Void)? = nil) async -> (message: String, folder: URL?) {
         guard let s = sessions[sid] else { return ("Unknown session.", nil) }
         let mine = transfers.values.filter { $0.sessionId == sid }
         let files = Dictionary(uniqueKeysWithValues: mine.compactMap { t in t.state == .verified ? t.path.flatMap { FileManager.default.fileExists(atPath: $0) ? (t.clip.clipId, $0) : nil } : nil })
-        guard let line = EditTimeline(s, files: files, master: master) else { return ("No copied footage can be reached. Copy the clips first and connect the drive.", nil) }
+        guard let whole = EditTimeline(s, files: files, master: master) else { return ("No copied footage can be reached. Copy the clips first and connect the drive.", nil) }
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
         stamp.dateFormat = "yyyy-MM-dd_HHmmss"
+        let matched = s.cameras.contains { c in c.audioOffsetMs != nil && c.clips.contains { files[$0.clipId] != nil } }, part = matched ? whole.overlap() : nil
         let folder = "\(s.folder)/exports/\(stamp.string(from: Date()))", destination = destination
         do {
-            let out = try await background {
+            let (out, isCut) = try await background { () -> (URL, Bool) in
+                var line = whole, isCut = false
                 let url = try destination.resolve(folder)
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                if let cut, let part {
+                    let piece = url.appendingPathComponent("dj-recording-cut.wav")
+                    do { try cut(part.from, part.length, piece); line.use(cut: piece.path, part); isCut = true } catch { try? FileManager.default.removeItem(at: piece) }
+                }
                 try Data(line.fcpxml(multicam: false).utf8).write(to: url.appendingPathComponent("resolve-timeline.fcpxml"))
                 try Data(line.fcpxml(multicam: true).utf8).write(to: url.appendingPathComponent("final-cut-multicam.fcpxml"))
                 try Data(line.premiere().utf8).write(to: url.appendingPathComponent("premiere.xml"))
-                return url
+                return (url, isCut)
             }
             let left = mine.count - files.count
-            return ("Files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? " \(left) clips are not copied yet and are missing from them." : "") + (master == nil ? " There is no DJ recording in them." : ""), out)
+            return ("Files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? " \(left) clips are not copied yet and are missing from them." : "") + (master == nil ? " There is no DJ recording in them." : isCut ? " The DJ recording is lined up and cut to the footage." : !matched ? " The DJ recording could not be lined up with any camera, so it lies at the start, uncut." : " The DJ recording is not cut."), out)
         } catch { return ("The files could not be written: \(error.localizedDescription)", nil) }
     }
 }

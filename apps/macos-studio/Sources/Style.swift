@@ -80,7 +80,7 @@ extension Camera {
         var parts = [paired.model]
         if let h = health {
             if let b = h["battery"]["percent"].int { parts.append("\(b) %" + (h["battery"]["charging"].bool == true ? " charging" : "")) }
-            if let f = h["storage"]["freeBytes"].double { parts.append(Readable.size(f) + (h["estimatedMinutesRemaining"].int.map { ", ~" + Readable.minutes($0) } ?? "")) }
+            if let f = h["storage"]["freeBytes"].double { parts.append(Readable.size(f) + (h["estimatedMinutesRemaining"].int.map { ", ~" + Readable.minutes($0) + (direct ? " spare" : "") } ?? "")) }
             if ["serious", "critical"].contains(h["thermal"].string) { parts.append("hot") }
         }
         return parts.joined(separator: "   ")

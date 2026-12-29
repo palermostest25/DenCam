@@ -243,7 +243,10 @@ private fun ColumnScope.Home(c: CameraController, ui: UiState, stand: () -> Unit
         Fact("Free space", size(ui.freeBytes) + (ui.minutesLeft?.let { ", about ${if (it > 120) "${it / 60} h" else "$it min"}" } ?: ""))
         Fact("Temperature", ui.thermal.replaceFirstChar { it.uppercase() }, if (ui.thermal == "nominal" || ui.thermal == "fair" || ui.thermal == "unknown") Ink.text else Ink.rec)
         if (ui.dropped > 0) Fact("Dropped frames", ui.dropped.toString(), Ink.warn)
-        if (ui.uploads > 0) Fact("Copying to Studio", "${ui.uploads} active")
+        if (settings.direct) {
+            val waiting = ui.sessions.sumOf { s -> s.present.count { it.clipId !in s.verified } }
+            Fact("Straight to Studio", if (waiting == 0) "nothing waiting" else "$waiting files waiting", if (waiting > 4) Ink.warn else Ink.text)
+        } else if (ui.uploads > 0) Fact("Copying to Studio", "${ui.uploads} active")
     }
 }
 
@@ -305,8 +308,9 @@ private fun ColumnScope.Recordings(c: CameraController, ui: UiState) {
             Note(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(s.startedUtcMs)))
             Fact("Length", clock(s.clips.sumOf { it.durationMs }))
             Fact("Segments", "${s.present.size}, ${size(s.present.sumOf { it.bytes })}")
+            if (s.deleted.isNotEmpty()) Fact("Moved to Studio", "${s.deleted.size} of ${s.clips.size}", Ink.ok)
             val safe = s.present.count { it.clipId in s.verified }
-            Fact("Copied and verified", "$safe of ${s.present.size}", if (safe == s.present.size && safe > 0) Ink.ok else Ink.text)
+            if (s.present.isNotEmpty() || s.deleted.isEmpty()) Fact("Copied and verified", "$safe of ${s.present.size}", if (safe == s.present.size && safe > 0) Ink.ok else Ink.text)
             if (s.state == RecState.INTERRUPTED) Note("This recording was interrupted. The segments listed are complete.", Ink.warn)
             s.corrupt.forEach { Note("${it.file}: ${it.reason}", Ink.warn) }
             if (!s.state.busy && s.present.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -322,6 +326,8 @@ private fun ColumnScope.Recordings(c: CameraController, ui: UiState) {
             text = { Text("Only segments that Studio copied and checked are removed. Make sure that drive is safe first.") }, dismissButton = { TextButton({ delete = null }) { Text("Keep") } })
     }
 }
+
+private const val DIRECT = "For a phone with little storage. Records full-quality files of 15 seconds, sends each one at once, and deletes it here when Studio has checked its copy. If the connection stops, files stay here until it is back."
 
 // ---- setup -------------------------------------------------------------------------------
 
@@ -360,7 +366,7 @@ private fun ColumnScope.Setup(c: CameraController, ui: UiState) {
         Choice("Extra rotation", "${settings.rotation}°", listOf(0, 90, 180, 270).map { "$it°" to it }, idle) { r -> c.update { it.copy(rotation = r) } }
         val lengths = (listOf(30, 60, 120, 300) + settings.segmentSeconds).distinct().sorted()
         fun length(s: Int) = if (s < 60) "$s s" else "${s / 60} min"
-        Choice("File length", length(settings.segmentSeconds), lengths.map { length(it) to it }, idle) { n -> c.update { it.copy(segmentSeconds = n) } }
+        Choice("File length", length(settings.fileSeconds), lengths.map { length(it) to it }, idle && !settings.direct) { n -> c.update { it.copy(segmentSeconds = n) } }
         Note("If the phone loses power, the file being written is lost. Shorter files lose less.")
         Toggle("Scratch audio", "Records the phone microphone to help line up angles", settings.audio, idle) { on -> c.update { it.copy(audio = on) } }
     }
@@ -368,6 +374,7 @@ private fun ColumnScope.Setup(c: CameraController, ui: UiState) {
         Heading("At a gig")
         Toggle("Arm when opened", "Start the camera as soon as DenCam opens. It never records by itself.", settings.autoArm, idle) { on -> c.update { it.copy(autoArm = on) } }
         Toggle("Studio may arm", "Only while DenCam is open on this phone", settings.remoteArm, idle) { on -> c.update { it.copy(remoteArm = on) } }
+        Toggle("Send footage straight to Studio", DIRECT, settings.direct, idle) { on -> c.update { it.copy(direct = on) } }
         Toggle("Volume keys", "Hold volume up for 2 seconds to record, volume down to stop, while DenCam is on screen. One long vibration: recording. Two short: saved. Five: it did not work.", settings.volumeKeys, idle) { on -> c.update { it.copy(volumeKeys = on) } }
     }
     Panel { Heading("Permissions"); Permissions(c) }

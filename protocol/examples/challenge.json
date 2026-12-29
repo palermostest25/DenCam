@@ -2,9 +2,9 @@
   "type": "CHALLENGE",
   "protocol": {
     "major": 1,
-    "minor": 1
+    "minor": 2
   },
-  "studioId": "f2f0f591415ccc4924ac3e6519b43845",
+  "studioId": "2fc4959d0d0439dccd4c2ca1c5fc02fa",
   "studioName": "Reference Studio",
-  "nonce": "I6bbsSFj2f281fK4KGCpx8HveR/CU69OqxedZq66uqU="
+  "nonce": "oaxj/XIK4shcgdqJY0l5QMU+TD3TjXqU/jXQF1ltHU4="
 }

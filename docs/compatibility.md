@@ -24,8 +24,9 @@ Record results in this table with date, app version, OS version and format. A ph
 
 | App version | Protocol | Works with |
 | --- | --- | --- |
+| 1.2.x | 1.2 | every 1.x app |
 | 1.1.x | 1.1 | every 1.x app |
 | 1.0.x | 1.0 | every 1.x app |
 
-Within protocol major version 1, old and new apps work together: unknown fields are ignored, and Studio offers the 1.1 functions (sync cue, copying during a recording, file length, HDR, OBS pictures) only for phones that list them. A different major version is
+Within protocol major version 1, old and new apps work together: unknown fields are ignored, and Studio offers the 1.1 functions (sync cue, copying during a recording, file length, HDR, OBS pictures) only for phones that list them. Sending straight to Studio needs 1.2 on both sides. A different major version is
 refused with a message that says which side to update. Pairing, sessions and footage survive every update inside a major version.

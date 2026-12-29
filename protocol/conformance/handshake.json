@@ -5,6 +5,6 @@
  "deviceId": "c4d91143230d33078090ed89c2071eb8",
  "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERxw+dYxJBChbun5TEY7Q9SSt6wdX0lvS+Oew1236cUzdUg96yoqLkXrMN/Ud6PDJu+OthYOC5wLcJaEtCfeoWA==",
  "payload": "dencam-v1\ncontrol\nc4d91143230d33078090ed89c2071eb8\nAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\nabababababababababababababababababababababababababababababababab",
- "signature": "MEYCIQCu1pnOm+8tnA4U5tQLjhleGs+ogtNeLehgv9zSl0PZlwIhAMGpDfhdFmvsU8k0jKiRy5zMthfu0DxlHzIfVcLuGjVY",
+ "signature": "MEUCIQDjvZdNYjxjKIiTrLqor9VwHNZ6yVr4IXDaRnBlzzbwDwIgQVi/tIUN7TmFGNMyfxoeygKQIS/DbdDrmXBuPaOTWdU=",
  "wrongChannel": "transfer"
 }

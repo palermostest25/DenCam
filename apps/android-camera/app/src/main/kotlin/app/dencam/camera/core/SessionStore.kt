@@ -160,6 +160,8 @@ class SessionStore(private val root: File, private val probe: (File) -> Probe?) 
     private fun reconcile(dir: File, loaded: Session): Session {
         var s = loaded
         fun log(e: JsonObject) { append(s.id, e); s = apply(s, e) }
+        // The app may have ended between noting a deletion and doing it.
+        s.clips.filter { it.clipId in s.deleted }.forEach { File(dir, it.file).delete() }
         val known = s.clips.map { it.file }.toSet() + s.corrupt.map { it.file }
         for (f in dir.listFiles().orEmpty().sortedBy { it.name }) {
             val seq = MEDIA.matchEntire(f.name)?.groupValues?.get(1)?.toInt() ?: continue

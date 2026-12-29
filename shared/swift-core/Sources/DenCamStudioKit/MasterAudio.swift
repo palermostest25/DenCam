@@ -1,9 +1,9 @@
+#if os(macOS)
 import AVFoundation
 import DenCamCore
-import DenCamStudioKit
 
 /// Lines each angle up with the clean DJ recording. Runs off the main thread and never during a take.
-enum MasterAudio {
+public enum MasterAudio {
     /// Decodes any supported file as mono and reduces it to an onset envelope.
     static func envelope(_ files: [URL]) async throws -> [Float] {
         var all: [Float] = []
@@ -28,7 +28,7 @@ enum MasterAudio {
         return all
     }
 
-    @MainActor static func importFile(_ studio: Studio, _ sid: String, _ source: URL) async -> String {
+    @MainActor public static func importFile(_ studio: Studio, _ sid: String, _ source: URL) async -> String {
         guard let s = studio.sessions[sid] else { return "The session is gone." }
         let destination = studio.destination, name = "dj-master." + source.pathExtension.lowercased()
         do {
@@ -47,7 +47,7 @@ enum MasterAudio {
         } catch { return "The recording was not imported: \(error.localizedDescription)" }
     }
 
-    @MainActor static func align(_ studio: Studio, _ sid: String) async -> String {
+    @MainActor public static func align(_ studio: Studio, _ sid: String) async -> String {
         guard let s = studio.sessions[sid], let file = s.masterAudio, let master = try? studio.destination.resolve(s.folder, "audio", file) else { return "Import the DJ recording first." }
         guard Storage.exists(master) else { return "The footage drive is not connected." }
         struct Piece: Sendable { let url: URL, clip: Clip }
@@ -75,4 +75,44 @@ enum MasterAudio {
         studio.writeSessionFile(sid)
         return results.map(\.1).joined(separator: "\n")
     }
+
+    /// Writes the edit files with the DJ recording cut to the footage.
+    @MainActor public static func export(_ studio: Studio, _ sid: String) async -> (message: String, folder: URL?) {
+        guard let s = studio.sessions[sid], let file = s.masterAudio, let u = try? studio.destination.resolve(s.folder, "audio", file), Storage.exists(u), let d = try? await AVURLAsset(url: u).load(.duration)
+        else { return await studio.exportForEditors(sid, master: nil) }
+        return await studio.exportForEditors(sid, master: (u.path, d.seconds * 1000)) { try cut(u, from: $0, length: $1, to: $2) }
+    }
+
+    /// Copies one piece, in milliseconds, into a new 24-bit WAV file. The recording itself is never changed.
+    static func cut(_ source: URL, from: Double, length: Double, to: URL) throws {
+        let input = try AVAudioFile(forReading: source), f = input.processingFormat
+        let output = try AVAudioFile(forWriting: to, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: f.sampleRate, AVNumberOfChannelsKey: f.channelCount, AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false],
+                                     commonFormat: f.commonFormat, interleaved: f.isInterleaved)
+        input.framePosition = min(input.length, AVAudioFramePosition((from * f.sampleRate / 1000).rounded()))
+        var left = min(input.length - input.framePosition, AVAudioFramePosition((length * f.sampleRate / 1000).rounded()))
+        guard left > 0, let buffer = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 65_536) else { throw ProtocolError("NO_AUDIO", "Nothing to cut") }
+        while left > 0 {
+            try input.read(into: buffer, frameCount: AVAudioFrameCount(min(left, 65_536)))
+            guard buffer.frameLength > 0 else { throw ProtocolError("NO_AUDIO", "The recording ended early") }
+            try output.write(from: buffer)
+            left -= AVAudioFramePosition(buffer.frameLength)
+        }
+    }
+
+    public static let extensions: Set<String> = ["wav", "aif", "aiff", "flac", "mp3", "m4a"]
+
+    /// The recording in this folder that covers most of the session, and at least half of it. A file ends when it was last changed;
+    /// one that changed in the last ten seconds may still be growing.
+    static func find(in folder: URL, from: Date, to: Date) -> URL? {
+        guard let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
+        var best: (url: URL, seconds: Double)?
+        for case let u as URL in all where extensions.contains(u.pathExtension.lowercased()) {
+            guard let end = try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, end > from, Date().timeIntervalSince(end) > 10,
+                  let f = try? AVAudioFile(forReading: u), f.fileFormat.sampleRate > 0 else { continue }
+            let start = end.addingTimeInterval(-Double(f.length) / f.fileFormat.sampleRate), common = min(end, to).timeIntervalSince(max(start, from))
+            if common >= to.timeIntervalSince(from) / 2, common > best?.seconds ?? 0 { best = (u, common) }
+        }
+        return best?.url
+    }
 }
+#endif

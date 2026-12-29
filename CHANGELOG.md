@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0
+
+Made for leaving right after the set. **Still tested with simulated and synthetic cameras only.**
+
+- **Phones with little storage:** choose a phone in Studio and turn on **Send footage straight to this Mac** (or computer). It records in full quality in files of 15 seconds, sends each one at once, and deletes it when Studio has checked its copy. If the connection stops, the phone stores the footage and catches up later. It goes first: other phones pause their copying when it falls behind.
+- **All phones copy during the recording.** This is now on by default, for up to four phones at once and as fast as each one needs. The update turns it on once; you can turn it off again in Settings.
+- **Ready for editing by itself:** when everything is on the drive, Studio finds the DJ recording in the folder you chose, lines it up, cuts it to the footage and writes the files for DaVinci Resolve, Final Cut Pro and Premiere Pro.
+- **"You can pack up":** Studio says when all footage is on the drive and checked, and before that what is still missing.
+- Fixed: after deleting verified files from a phone, Studio could lose their timing, and the export for editing left them out.
+
+Update Studio and the phones. Install the new version over the old one; recordings, pairing and settings stay.
+
 ## 1.1.1
 
 Every planned function is now in. **Still tested with simulated and synthetic cameras only**, except OBS, which ran for real. Run the physical test plan with your own phones before a gig.

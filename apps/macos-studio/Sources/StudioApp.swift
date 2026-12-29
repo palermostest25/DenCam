@@ -64,6 +64,7 @@ let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? S
                 if a.severity < .critical, s?.settings.muteWarnings == true { return }
                 notifier.show(a, sound: s?.settings.alertSound ?? true)
             }
+            s.finishedNotice = { [notifier] title, text in notifier.tell(title, text) }
             s.hostConditions = { [weak s, obs] in
                 guard let s else { return [] }
                 var list = s.recordingNow || s.cameras.contains(where: \.armed) ? Power.conditions() : []
@@ -114,6 +115,12 @@ let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? S
         n.threadIdentifier = "dencam"
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: a.key, content: n, trigger: nil))
         if sound, a.severity == .critical { NSSound(named: "Sosumi")?.play() }
+    }
+
+    func tell(_ title: String, _ text: String) {
+        let n = UNMutableNotificationContent()
+        (n.title, n.body, n.threadIdentifier) = (title, text, "dencam")
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "finished", content: n, trigger: nil))
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list] }

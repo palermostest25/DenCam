@@ -21,7 +21,7 @@ import kotlinx.serialization.json.longOrNull
 /** DenCam protocol v1. Normative text: docs/protocol-v1.md */
 object Protocol {
     const val MAJOR = 1
-    const val MINOR = 1
+    const val MINOR = 2
     const val DEFAULT_PORT = 47800
     const val CHUNK_BYTES = 4 * 1024 * 1024
     const val GENTLE_CHUNK_BYTES = 512 * 1024

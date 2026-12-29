@@ -22,6 +22,17 @@ public sealed class SessionCamera
     public double? AudioConfidence { get; set; }
     public double? AudioDriftPpm { get; set; }
     public JsonObject? Manifest { get; set; }
+
+    /// <summary>Clips that already left the phone stay in the record, which is the only place that knows their timing.</summary>
+    internal static JsonObject Merged(JsonObject? old, JsonObject now)
+    {
+        var listed = now.Arr("clips").Select(c => (c as JsonObject).Str("clipId")).ToHashSet();
+        var gone = old.Arr("clips").OfType<JsonObject>().Where(c => c.Str("clipId") is { } id && !listed.Contains(id)).ToList();
+        if (gone.Count == 0) return now;
+        var all = (JsonObject)now.DeepClone();
+        all["clips"] = new JsonArray([.. gone.Concat(now.Arr("clips").OfType<JsonObject>()).OrderBy(c => c.Int("seq")).Select(c => c.DeepClone())]);
+        return all;
+    }
 }
 
 public sealed class SessionRecord
@@ -34,6 +45,9 @@ public sealed class SessionRecord
     public bool Active { get; set; }
     public int PlannedMinutes { get; set; }
     public string? MasterAudio { get; set; }
+    /// <summary>What the last automatic preparation contained, and what it said.</summary>
+    public string? Finished { get; set; }
+    public string? FinishNote { get; set; }
     /// <summary>Sync flashes in milliseconds after the common start.</summary>
     public List<double>? Cues { get; set; }
     public List<SessionCamera> Cameras { get; set; } = [];

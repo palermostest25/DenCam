@@ -67,6 +67,7 @@ public partial class App : Application
         setupGuard = new Mutex(false, "DenCamStudioSetupGuard"); // the installer refuses to run while Studio is open
         Core = new(data, new Dpapi());
         Core.HostConditions = HostConditions;
+        Core.Audio = new MasterAudio(Core);
         Obs.Log = Core.Log;
         Feed = new(Core);
         obsRolling = Core.Sessions.Active != null;

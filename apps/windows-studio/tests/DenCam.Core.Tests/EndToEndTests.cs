@@ -18,7 +18,8 @@ public sealed class Rig : IAsyncDisposable
     {
         Directory.CreateDirectory(Path.Combine(Dir, "studio"));
         var s = new Studio(Path.Combine(Dir, "studio"), new PlainProtector());
-        s.Settings.Port = port;
+        // The older tests describe copying after the session; the ones about copying during it turn it on.
+        (s.Settings.Port, s.Settings.CopyWhileRecording, s.Settings.FinishAutomatically) = (port, false, false);
         s.Start();
         return s;
     }

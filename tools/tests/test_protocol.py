@@ -153,3 +153,26 @@ def test_minor_version_1_functions(tmp_path):
             assert out.stat().st_size == link.manifests[sid]["clips"][0]["bytes"] and link.state["state"] == "RECORDING"
             assert (await link.command("STOP", sid))[1]["ok"]
     asyncio.run(go())
+
+
+def test_direct_phone_deletes_only_what_was_verified(tmp_path):
+    async def go():
+        async with Rig(tmp_path, faults=["lose-receipt"]) as r:
+            link = await r.link()
+            assert "direct" in link.caps["features"] and link.state["direct"] is False
+            assert (await link.command("SET_DIRECT", args={"on": True}))[1]["ok"]
+            await link.wait(lambda l: l.state["direct"] and l.state["segmentSeconds"] == 15, 5)
+            sid, _, res = await r.studio.record_start(link, "Direct", 100)
+            assert res["ok"]
+            await link.wait(lambda l: l.manifests.get(sid, {}).get("clips"), 5)
+            await asyncio.sleep(1)
+            clip = link.manifests[sid]["clips"][0]
+            for lost in (True, False):
+                await r.studio.transfer(link, sid, clip["clipId"], whileRecording=True, maxBytesPerSec=50_000_000)
+                await asyncio.sleep(0.3)
+                (r.studio.dest / f"000001-{clip['clipId'][:8]}.mp4").rename(r.studio.dest / f"{clip['clipId']}.part")
+                assert (r.cam.dir / sid / clip["file"]).exists() is lost  # no receipt, no deletion
+                assert any(c["clipId"] == clip["clipId"] for c in link.manifests[sid]["clips"]) is lost
+            assert (await link.command("TRANSFER", sid, {"clipId": clip["clipId"], "whileRecording": True}))[0]["code"] == "UNKNOWN_CLIP"
+            assert (await link.command("STOP", sid))[1]["ok"]
+    asyncio.run(go())

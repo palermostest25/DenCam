@@ -19,7 +19,8 @@ sealed class Inspector : UserControl
         balance = new() { Header = "White balance", HorizontalAlignment = HorizontalAlignment.Stretch }, turn = new() { Header = "Extra rotation", HorizontalAlignment = HorizontalAlignment.Stretch }, length = new() { Header = "File length", HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly TextBlock caution = Text("", "Warn");
     readonly Slider zoom = new() { Header = "Zoom", StepFrequency = 0.1 }, exposure = new() { Header = "Exposure", StepFrequency = 0.1 };
-    readonly ToggleSwitch exposureLock = new() { Header = "Lock exposure" }, focusLock = new() { Header = "Lock focus" }, audio = new() { Header = "Scratch audio" };
+    readonly ToggleSwitch exposureLock = new() { Header = "Lock exposure" }, focusLock = new() { Header = "Lock focus" }, audio = new() { Header = "Scratch audio" }, direct = new() { Header = "Send footage straight to this computer" };
+    readonly TextBlock directHelp = Text("For a phone with little storage. Full quality in files of 15 seconds. Each one is sent at once and deleted from the phone when this computer has checked its copy. If the connection stops, the phone stores the footage until it is back. It comes first: other phones pause their copying when it falls behind.");
     readonly TextBox name = new() { Header = "Name", MaxLength = 40 };
     readonly Button arm = new() { HorizontalAlignment = HorizontalAlignment.Stretch }, record = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly List<JsonObject> formats = [];
@@ -55,7 +56,7 @@ sealed class Inspector : UserControl
         foreach (var d in (int[])[0, 90, 180, 270]) turn.Items.Add($"{d}°");
 
         var stack = new StackPanel { Spacing = 12, Padding = new(0, 0, 14, 0) };
-        foreach (var e in (UIElement[])[top, framing, Text("Click the picture to focus there."), open, status, note, arm, record, name, lens, format, caution, everywhere, audio, zoom, exposure, exposureLock, focusLock, balance, length, turn, facts, remove]) stack.Children.Add(e);
+        foreach (var e in (UIElement[])[top, framing, Text("Click the picture to focus there."), open, status, note, arm, record, name, direct, directHelp, lens, format, caution, everywhere, audio, zoom, exposure, exposureLock, focusLock, balance, length, turn, facts, remove]) stack.Children.Add(e);
         Content = new Border { Style = (Style)Application.Current.Resources["PanelStyle"], Child = new ScrollViewer { Content = stack } };
 
         framing.Tapped += Focus;
@@ -69,6 +70,14 @@ sealed class Inspector : UserControl
         focusLock.Toggled += (_, _) => Send("SET_FOCUS", new() { ["mode"] = focusLock.IsOn ? "locked" : "auto" });
         balance.SelectionChanged += (_, _) => { if (balance.SelectedItem is string m) Send("SET_WHITE_BALANCE", new() { ["mode"] = m }); };
         length.SelectionChanged += (_, _) => { if (length.SelectedItem is ComboBoxItem { Tag: long s }) Send("SET_SEGMENT", new() { ["seconds"] = s }); };
+        AutomationProperties.SetAutomationId(direct, "SendDirect");
+        direct.Toggled += async (_, _) =>
+        {
+            if (filling || direct.IsOn == c.Direct) return;
+            var o = await Core.SetDirectAsync(c, direct.IsOn);
+            note.Text = o.Ok ? "" : o.Message ?? o.Code ?? "The camera refused";
+            known = null;
+        };
         turn.SelectionChanged += (_, _) => { if (turn.SelectedIndex >= 0) Send("SET_ORIENTATION", new() { ["degrees"] = turn.SelectedIndex * 90 }); };
         arm.Click += (_, _) => Send(c.State.Bool("armed") == true ? "DISARM" : "ARM");
         record.Click += async (_, _) =>
@@ -160,6 +169,8 @@ sealed class Inspector : UserControl
                     format.Items.Add($"{CameraTile.Format(option)}, about {option.Int("bitrate") / 1_000_000} Mb/s");
                     if (CameraTile.Format(option) == CameraTile.Format(current)) format.SelectedIndex = formats.Count - 1;
                 }
+        direct.Visibility = directHelp.Visibility = camera.Can("direct") ? Visibility.Visible : Visibility.Collapsed;
+        direct.IsOn = camera.Direct;
         length.Items.Clear();
         length.Visibility = camera.Can("segment-length") ? Visibility.Visible : Visibility.Collapsed;
         if (camera.State.Int("segmentSeconds") is { } seconds)
@@ -197,6 +208,8 @@ sealed class Inspector : UserControl
         var recording = c.Busy;
         var online = c.Link(now) == LinkState.Online;
         foreach (Control locked in (Control[])[lens, format, everywhere, audio, turn, length, name]) { locked.IsEnabled = online && !recording && (locked != audio || c.Capabilities.Bool("microphone") == true); ToolTipService.SetToolTip(locked, recording ? "Locked while recording" : null); }
+        direct.IsEnabled = online;
+        length.IsEnabled &= !c.Direct;
         arm.Content = c.State.Bool("armed") == true ? "Turn camera off" : "Arm camera";
         arm.IsEnabled = online && !recording;
         record.Content = c.RecState == "RECORDING" ? "Stop this camera" : "Record this camera";

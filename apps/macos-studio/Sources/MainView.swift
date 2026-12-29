@@ -96,6 +96,14 @@ struct CamerasView: View {
                     Button("Acknowledge") { studio.alerts.acknowledge(a.key) }
                 }.padding(12).background(Ink.rec.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
             }
+            if let p = studio.packUp {
+                HStack(spacing: 10) {
+                    Image(systemName: p.done ? "checkmark.circle.fill" : "arrow.down.circle").foregroundStyle(p.done ? Ink.ok : Ink.warn)
+                    Text(p.done ? "You can pack up" : "Do not pack up yet").fontWeight(.semibold).fixedSize()
+                    Text(p.text)
+                    Spacer()
+                }.padding(12).background((p.done ? Ink.ok : Ink.warn).opacity(0.14), in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine).accessibilityIdentifier("PackUp")
+            }
             if studio.cameras.isEmpty {
                 VStack(spacing: 12) {
                     Text("Add your first camera").font(.title.weight(.semibold))
@@ -175,7 +183,7 @@ struct CamerasView: View {
 
     private func recordOrStop() async {
         if studio.activeSession != nil {
-            guard await prompter.ask("Stop all cameras?", "Every connected camera finishes its last segment. Footage stays on the phones and is then copied to your drive.", action: "Stop all", cancel: "Keep recording", destructive: true) else { return }
+            guard await prompter.ask("Stop all cameras?", "Every connected camera finishes its last segment. What is not copied yet then goes to your drive.", action: "Stop all", cancel: "Keep recording", destructive: true) else { return }
             guard let s = await studio.stop() else { return }
             if s.active {
                 let missing = s.cameras.filter { $0.started && !$0.stopConfirmed }.map(\.name).joined(separator: ", ")
@@ -198,7 +206,15 @@ struct CamerasView: View {
 }
 
 struct Tile: View {
+    @Environment(Studio.self) private var studio
     let camera: Camera, alert: StudioAlert?, selected: Bool, now: Int64
+
+    /// The phone's condition, and for a phone that sends straight here how far behind it is.
+    private var line: String {
+        guard camera.direct else { return camera.healthLine }
+        let s = studio.waitingSeconds(camera)
+        return camera.healthLine + "   " + (s > 0 ? "sending straight here, \(s) s waiting" : "sends straight here")
+    }
 
     var body: some View {
         let label = camera.label(now), link = camera.link(now), age = camera.previewAt == 0 ? 0 : now - camera.previewAt
@@ -223,7 +239,7 @@ struct Tile: View {
             }.clipped()
             VStack(alignment: .leading, spacing: 4) {
                 HStack { Text(camera.name).font(.headline).lineLimit(1); Spacer(); Text(camera.format?.label ?? "").foregroundStyle(Ink.muted) }
-                Text(alert?.message ?? camera.healthLine).font(.callout).lineLimit(1).foregroundStyle(alert.map { $0.severity == .critical ? Ink.rec : Ink.warn } ?? Ink.muted).help(alert.map { "\($0.message)\n\(camera.healthLine)" } ?? camera.healthLine)
+                Text(alert?.message ?? line).font(.callout).lineLimit(1).foregroundStyle(alert.map { $0.severity == .critical ? Ink.rec : Ink.warn } ?? Ink.muted).help(alert.map { "\($0.message)\n\(line)" } ?? line)
             }.padding(12)
         }
         .background(Ink.panel).clipShape(RoundedRectangle(cornerRadius: 10))

@@ -134,6 +134,8 @@ public final class SessionStore: @unchecked Sendable {
     private func reconcile(_ dir: URL, _ loaded: CameraSession) -> CameraSession {
         var s = loaded
         func log(_ e: JSON) { if (try? append(s.id, e)) != nil { s = Self.apply(s, e) } }
+        // The app may have ended between noting a deletion and doing it.
+        for c in s.clips where s.deleted.contains(c.clipId) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(c.file)) }
         let known = Set(s.clips.map(\.file) + s.corrupt.map(\.file))
         let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
         for f in files {

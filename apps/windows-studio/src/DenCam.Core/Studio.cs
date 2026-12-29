@@ -19,7 +19,7 @@ public sealed class Transfer
     public long Received { get; internal set; }
     public double BytesPerSecond { get; internal set; }
     public string? Path { get; internal set; }
-    internal long NotBefore, Deadline, SampleAt, SampleBytes, SlowSince;
+    internal long NotBefore, Deadline, SampleAt, SampleBytes, SlowSince, VerifiedAt = -1_000_000;
     internal int Failures;
 }
 
@@ -46,13 +46,18 @@ public sealed class StudioSettings
     public string Name { get; set; } = Environment.MachineName;
     public int Port { get; set; } = Protocol.DefaultPort;
     public bool AutoTransfer { get; set; } = true;
-    public int ParallelTransfers { get; set; } = 2;
+    public int ParallelTransfers { get; set; } = 4;
     public int PlannedMinutes { get; set; } = 120;
     public bool AlertSound { get; set; } = true;
     public string LastSessionName { get; set; } = "";
     public bool CheckForUpdates { get; set; } = true;
-    public bool CopyWhileRecording { get; set; }
-    public int CopyLimitMBps { get; set; } = 3;
+    public bool CopyWhileRecording { get; set; } = true;
+    /// <summary>0 follows the bitrate of each phone.</summary>
+    public int CopyLimitMBps { get; set; }
+    public bool FinishAutomatically { get; set; } = true;
+    /// <summary>Where the DJ software saves its recordings; empty when none was chosen.</summary>
+    public string DjFolder { get; set; } = "";
+    public int Revision { get; set; }
     public int BatteryWarning { get; set; } = 20;
     public int BatteryCritical { get; set; } = 10;
     public int StorageMargin { get; set; } = 15;
@@ -100,6 +105,12 @@ public sealed partial class Studio : IAsyncDisposable
         this.protector = protector;
         Directory.CreateDirectory(data);
         Settings = Files.ReadJson<StudioSettings>(P("settings.json")) ?? new();
+        if (Settings.Revision < 2)
+        {
+            // Until 1.1 copying waited for the end of the session unless it was turned on. Now it is the normal way; turning it off again stays off.
+            (Settings.Revision, Settings.CopyWhileRecording, Settings.CopyLimitMBps) = (2, true, 0);
+            if (Settings.ParallelTransfers == 2) Settings.ParallelTransfers = 4;
+        }
         Identity = StudioIdentity.Load(P("identity.bin"), protector);
         Pairing = new(P("cameras.json"));
         Sessions = new(P("sessions"));
@@ -114,7 +125,7 @@ public sealed partial class Studio : IAsyncDisposable
     public IReadOnlyList<Camera> Cameras { get { lock (gate) return [.. cameras.Values.OrderBy(c => c.Paired.PairedAt)]; } }
     public Camera? Find(string id) { lock (gate) return cameras.GetValueOrDefault(id); }
     public IReadOnlyList<Transfer> Transfers { get { lock (gate) return [.. transfers.Values]; } }
-    public bool Working => Sessions.Active != null || Transfers.Any(t => t.State == TransferState.Active);
+    public bool Working => Sessions.Active != null || Finishing || Transfers.Any(t => t.State == TransferState.Active);
 
     /// <summary>Kept in memory for the Diagnostics page and in studio.log, so the reason for a crash survives it.</summary>
     public void Log(string line)
@@ -151,6 +162,7 @@ public sealed partial class Studio : IAsyncDisposable
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = AcceptLoop();
         _ = TickLoop();
+        _ = FinishLoop();
     }
 
     public async ValueTask DisposeAsync()
@@ -449,6 +461,7 @@ public sealed partial class Studio : IAsyncDisposable
 
     void OnState(Camera c)
     {
+        if (c.Busy && c.Direct) c.DirectSession = c.SessionId;
         if (!c.Busy || c.SessionId is not { } sid || Sessions.Find(sid) is not { } s) return;
         SessionCamera? entry;
         lock (gate)
@@ -479,7 +492,7 @@ public sealed partial class Studio : IAsyncDisposable
             };
             var entry = s.Cameras.FirstOrDefault(x => x.DeviceId == c.Id);
             if (entry == null) s.Cameras.Add(entry = new() { DeviceId = c.Id, Name = c.Name, Model = c.Paired.Model, Started = true, Folder = $"{s.Cameras.Count + 1:00}-{Protocol.Sanitise(c.Name)}" });
-            entry.Manifest = m;
+            entry.Manifest = SessionCamera.Merged(entry.Manifest, m);
             if (s.Active && entry.StopRequested && m.Str("state") is "COMPLETE" or "INTERRUPTED") entry.StopConfirmed = true;
             Sessions.Save(s);
         }
@@ -497,7 +510,7 @@ public sealed partial class Studio : IAsyncDisposable
                 if (transfers.ContainsKey(clip.ClipId)) continue;
                 var memo = memory.GetValueOrDefault(clip.ClipId);
                 var t = new Transfer { SessionId = s.Id, DeviceId = deviceId, Clip = clip, Path = memo?.Path };
-                t.State = memo?.State switch { "verified" => TransferState.Verified, "queued" => TransferState.Queued, "paused" => TransferState.Paused, _ => Settings.AutoTransfer ? TransferState.Queued : TransferState.Paused };
+                t.State = memo?.State switch { "verified" => TransferState.Verified, "queued" => TransferState.Queued, "paused" => TransferState.Paused, _ => Settings.AutoTransfer || cameras.GetValueOrDefault(deviceId) is { Direct: true } ? TransferState.Queued : TransferState.Paused };
                 if (t.State == TransferState.Verified) t.Received = clip.Bytes;
                 transfers[clip.ClipId] = t;
             }
@@ -525,15 +538,48 @@ public sealed partial class Studio : IAsyncDisposable
     void Set(Transfer t, TransferState state, string detail = "") { t.State = state; t.Detail = detail; if (state != TransferState.Active) t.BytesPerSecond = 0; Remember(t); }
     void Cancel(Transfer t) { if (Find(t.DeviceId) is { } c) _ = CommandAsync(c, "CANCEL_TRANSFER", new() { ["clipId"] = t.Clip.ClipId }, t.SessionId); }
 
+    /// <summary>For a phone with little storage: its footage goes first and leaves the phone once it is verified here.</summary>
+    public async Task<Outcome> SetDirectAsync(Camera c, bool on)
+    {
+        var o = await CommandAsync(c, "SET_DIRECT", new() { ["on"] = on });
+        if (o.Ok && on && c.Busy) Enqueue(Transfers.Where(t => t.DeviceId == c.Id && t.SessionId == c.SessionId));
+        return o;
+    }
+
+    /// <summary>A direct phone still lists a file that is verified here: its receipt got lost. Asking again makes Studio check its own copy and repeat the receipt.</summary>
+    void RepeatLostReceipts(long now)
+    {
+        foreach (var c in Cameras.Where(c => c.Direct && c.Connected && c.DirectSession != null))
+        {
+            var listed = c.Manifests.GetValueOrDefault(c.DirectSession!).Arr("clips").Select(k => (k as JsonObject).Str("clipId")).ToHashSet();
+            foreach (var t in Transfers.Where(t => t.State == TransferState.Verified && listed.Contains(t.Clip.ClipId) && now - t.VerifiedAt > 20_000)) Set(t, TransferState.Queued);
+        }
+    }
+
+    /// <summary>Footage of the latest recording that a direct phone still holds.</summary>
+    public long WaitingSeconds(Camera c) => c.DirectSession is { } sid ? Transfers.Where(t => t.DeviceId == c.Id && t.SessionId == sid && t.State != TransferState.Verified).Sum(t => t.Clip.DurationMs) / 1000 : 0;
+
+    string? yielding;
+    /// <summary>From this much waiting footage on, a phone with little storage gets the network for itself.</summary>
+    public int LagSeconds { get; set; } = 30;
+
     void Schedule(long now)
     {
+        RepeatLostReceipts(now);
+        var direct = Cameras.Where(c => c.Direct && c.Connected).ToDictionary(c => c.Id);
         var all = Transfers;
         foreach (var t in all.Where(t => t.State == TransferState.Active && now > t.Deadline)) Retry(t, "No data arrived", now);
-        var pending = all.Where(t => t.State is TransferState.Queued or TransferState.Waiting).OrderBy(t => t.Clip.Seq).ToList();
+        var pending = all.Where(t => t.State is TransferState.Queued or TransferState.Waiting).OrderBy(t => !direct.ContainsKey(t.DeviceId)).ThenBy(t => t.Clip.Seq).ToList();
+        // Every phone copies at once, but one with little storage must not fall behind: the others step aside until it has caught up.
+        var behind = TransfersPaused || Destination.Check().Status != DestinationStatus.Ready ? null
+            : Cameras.FirstOrDefault(c => direct.ContainsKey(c.Id) && c.State.Obj("transfers").Str("held") == null && WaitingSeconds(c) > (yielding == c.Id ? LagSeconds / 2 : LagSeconds));
+        yielding = behind?.Id;
+        var yield = behind == null ? null : $"Waits for {behind.Name}, which has little storage";
+        if (yield != null) foreach (var t in all.Where(t => t.State == TransferState.Active && !direct.ContainsKey(t.DeviceId))) { Set(t, TransferState.Waiting, yield); Cancel(t); }
         if (pending.Count == 0) return;
         var (status, _) = Destination.Check(pending.Max(t => t.Clip.Bytes));
-        bool recording = RecordingNow, gentle = recording && Settings.CopyWhileRecording;
-        string? blocked = TransfersPaused ? "Paused" : recording && !gentle ? "Waits until recording ends" : status switch
+        var recording = RecordingNow;
+        var drive = status switch
         {
             DestinationStatus.Ready => null,
             DestinationStatus.NotChosen => "Choose where to save footage",
@@ -542,17 +588,19 @@ public sealed partial class Studio : IAsyncDisposable
             DestinationStatus.NotWritable => "The folder is not writable",
             _ => "The drive is not connected",
         };
-        var active = all.Count(t => t.State == TransferState.Active);
+        var active = all.Count(t => t.State == TransferState.Active && !direct.ContainsKey(t.DeviceId));
         var usedDevices = all.Where(t => t.State == TransferState.Active).Select(t => t.DeviceId).ToHashSet();
         foreach (var t in pending)
         {
             var camera = Find(t.DeviceId);
-            var why = blocked ?? (camera is not { Connected: true } ? "Waits for the camera" : gentle && HoldBack(camera) is { } held ? held : now < t.NotBefore ? t.Detail : null);
+            var straight = direct.ContainsKey(t.DeviceId);
+            var gentle = recording && (Settings.CopyWhileRecording || straight);
+            var why = (TransfersPaused ? "Paused" : recording && !gentle ? "Waits until recording ends" : drive ?? (straight ? null : yield)) ?? (camera is not { Connected: true } ? "Waits for the camera" : gentle && HoldBack(camera) is { } held ? held : now < t.NotBefore ? t.Detail : null);
             if (why != null) { t.State = TransferState.Waiting; t.Detail = why; continue; }
             t.State = TransferState.Queued;
             t.Detail = "";
-            if (active >= Settings.ParallelTransfers || !usedDevices.Add(t.DeviceId)) continue;
-            active++;
+            if (!straight && active >= Settings.ParallelTransfers || !usedDevices.Add(t.DeviceId)) continue;
+            if (!straight) active++;
             (t.State, t.Deadline, t.SampleAt, t.SampleBytes, t.SlowSince) = (TransferState.Active, now + 15_000, now, t.Received, 0);
             _ = Request(camera!, t, gentle);
         }
@@ -564,11 +612,13 @@ public sealed partial class Studio : IAsyncDisposable
     static string? HoldBack(Camera c) => !c.Busy ? null
         : !c.Can("copy-while-recording") ? "Waits until recording ends"
         : c.State.Obj("transfers").Str("held") is { } held ? $"Recording first: {held}"
-        : (c.Clock?.Uncertainty ?? 999) > 100 ? "Recording first: the connection is weak" : null;
+        : !c.Direct && (c.Clock?.Uncertainty ?? 999) > 100 ? "Recording first: the connection is weak" : null;
 
     async Task Request(Camera camera, Transfer t, bool gentle)
     {
-        var o = await CommandAsync(camera, "TRANSFER", new() { ["clipId"] = t.Clip.ClipId, ["whileRecording"] = gentle, ["maxBytesPerSec"] = Math.Max(1, Settings.CopyLimitMBps) * 1_000_000L }, t.SessionId);
+        // By itself: three times the speed at which the phone fills up, so that it can catch up after a lost connection.
+        var limit = Math.Max(Settings.CopyLimitMBps * 1_000_000L, camera.Direct || Settings.CopyLimitMBps == 0 ? Math.Max(6_000_000, (camera.State.Obj("format").Int("bitrate") ?? 0) / 8 * 3) : 0);
+        var o = await CommandAsync(camera, "TRANSFER", new() { ["clipId"] = t.Clip.ClipId, ["whileRecording"] = gentle, ["maxBytesPerSec"] = limit }, t.SessionId);
         if (o.Ok || t.State != TransferState.Active) return;
         if (o.Code == "UNKNOWN_CLIP") Set(t, TransferState.Failed, "The clip is no longer on the phone");
         else Retry(t, o.Message ?? "The camera refused", Now);
@@ -581,7 +631,7 @@ public sealed partial class Studio : IAsyncDisposable
             if (t.State != TransferState.Active) return;
             if (RecordingNow) // giving way to the recorder is not a failure
             {
-                t.NotBefore = now + 30_000;
+                t.NotBefore = now + (Find(t.DeviceId) is { Direct: true } ? 3_000 : 30_000);
                 Set(t, TransferState.Waiting, why);
             }
             else
@@ -656,6 +706,7 @@ public sealed partial class Studio : IAsyncDisposable
         {
             t.Path = path;
             t.Received = t.Clip.Bytes;
+            t.VerifiedAt = Now;
             Set(t, TransferState.Verified);
             Files.WriteJson(Path.Combine(Path.GetDirectoryName(path)!, "camera-manifest.json"), entry.Manifest);
             WriteSessionFile(session);
@@ -750,7 +801,8 @@ public sealed partial class Studio : IAsyncDisposable
             if (link == LinkState.Offline)
             {
                 if (entry is { StopRequested: true, StopConfirmed: false }) Add("stop", Severity.Critical, "Stop is not confirmed. Stop it on the phone, or bring it back into range.");
-                else if (expected || c.Busy) Add("offline", Severity.Critical, "Connection lost while recording. The phone keeps recording locally; its current state is unknown.");
+                else if (expected || c.Busy) Add("offline", Severity.Critical, !c.Direct ? "Connection lost while recording. The phone keeps recording locally; its current state is unknown."
+                    : $"Connection lost while recording. The phone keeps recording and stores the footage itself{(c.Health.Int("estimatedMinutesRemaining") is { } left ? $", with room for about {left} minutes" : "")}. Bring it back into range.");
                 continue;
             }
             if (link == LinkState.Stale) Add("stale", Severity.Warning, $"No status for {(now - c.LastHeard) / 1000} s");
@@ -776,7 +828,14 @@ public sealed partial class Studio : IAsyncDisposable
                 if (level > Severity.Info) Add("battery", level, $"Battery at {battery} % and not charging");
             }
             else batteryLatch.Remove(c.Id);
-            if (h.Int("estimatedMinutesRemaining") is { } minutes)
+            if (c.Direct)
+            {
+                // Free space hardly matters here; what counts is whether the footage leaves the phone as fast as it is made.
+                var behind = WaitingSeconds(c);
+                if (h.Int("estimatedMinutesRemaining") is { } room and < 3 && c.Busy) Add("storage", Severity.Critical, $"Footage does not leave the phone fast enough, and it has room for only about {room} minutes. Move it closer to the router.");
+                else if (behind > 60) Add("behind", Severity.Warning, $"{behind} seconds of footage still wait on the phone. They are safe there, but sending does not keep up.");
+            }
+            else if (h.Int("estimatedMinutesRemaining") is { } minutes)
                 if (minutes < 10) Add("storage", Severity.Critical, $"About {minutes} minutes of storage left");
                 else if (minutes < Math.Max(session == null ? Settings.PlannedMinutes : remaining, 0) + Settings.StorageMargin) Add("storage", Severity.Warning, $"About {minutes} minutes of storage left, less than planned");
             if (h.Str("thermal") is "critical") Add("thermal", Severity.Critical, "The phone is overheating and may stop.");
@@ -792,7 +851,7 @@ public sealed partial class Studio : IAsyncDisposable
             if (c.SessionId is { } sid && c.Manifests.GetValueOrDefault(sid).Arr("corrupt").Count > 0) Add("corrupt", Severity.Critical, "The last segment was damaged. Earlier segments are safe.");
         }
         var pending = Transfers.Where(t => t.State != TransferState.Verified && t.State != TransferState.Paused).ToList();
-        if (pending.Count > 0 && (session == null || Settings.CopyWhileRecording) && Destination.Check().Status is var d && d is not DestinationStatus.Ready)
+        if ((Cameras.Any(c => c.Direct && c.Connected) || pending.Count > 0 && (session == null || Settings.CopyWhileRecording)) && Destination.Check().Status is var d && d is not DestinationStatus.Ready)
             list.Add(("destination", "Transfers", d == DestinationStatus.NotChosen ? Severity.Warning : Severity.Critical, d switch
             {
                 DestinationStatus.NotChosen => "Choose where to save footage.",

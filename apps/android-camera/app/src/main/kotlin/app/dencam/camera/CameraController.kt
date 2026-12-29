@@ -48,7 +48,12 @@ data class Settings(
     val name: String, val format: VideoFormat, val lensId: String?, val audio: Boolean, val rotation: Int,
     val autoArm: Boolean, val remoteArm: Boolean, val onboarded: Boolean, val segmentSeconds: Int,
     val volumeKeys: Boolean = false,
-)
+    /** Every file goes to Studio at once and leaves this phone after Studio verified it. For phones with little storage. */
+    val direct: Boolean = false,
+) {
+    /** Short files, so that little has to wait on the phone. */
+    val fileSeconds get() = if (direct) minOf(segmentSeconds, 15) else segmentSeconds
+}
 
 /** Countdown to the sync flash, shown over whatever screen is open. */
 data class Cue(val at: Long, val flash: Boolean = false)
@@ -182,7 +187,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
         val old = settings.value
         val new = change(old)
         saveSettings(new)
-        if (armed && (old.format != new.format || old.lensId != new.lensId || old.audio != new.audio || old.segmentSeconds != new.segmentSeconds)) openPipeline()
+        if (armed && (old.format != new.format || old.lensId != new.lensId || old.audio != new.audio || old.fileSeconds != new.fileSeconds)) openPipeline()
         publish()
     }
     fun deleteVerified(id: String) = scope.launch {
@@ -243,7 +248,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
         val lens = lens() ?: return pipelineError("No usable camera was found")
         if (!lens.supports(s.format)) return pipelineError("${lens.name} does not support ${s.format.label}")
         try {
-            val r = SegmentRecorder(s.format, s.audio && granted(Manifest.permission.RECORD_AUDIO), s.segmentSeconds * 1000L, Listener())
+            val r = SegmentRecorder(s.format, s.audio && granted(Manifest.permission.RECORD_AUDIO), s.fileSeconds * 1000L, Listener())
             recorder = r
             applyPreviewMode()
             camera.onPreview = { preview.value = it; client.offerPreview(it) }
@@ -442,7 +447,11 @@ class CameraController(private val app: Context) : StudioClient.Events {
         if (!armed) add(Issue("NOT_ARMED", "critical", "Tap Arm on the phone."))
         if (armed && camera.lastFrameMs == 0L || armed && mono() - camera.lastFrameMs > 2000) add(Issue("NO_FRAMES", "critical", "The camera is not delivering images."))
         val needed = s.format.bitrate / 8L * 60 * plannedMinutes * 11 / 10 + RESERVE
-        if (free() < needed) add(Issue("STORAGE_LOW", "critical", "Needs ${needed / GB} GB free for this recording, has ${free() / GB} GB."))
+        if (s.direct) {
+            val buffer = HARD_RESERVE + s.format.bitrate / 8L * 120 // two minutes for a link that stops
+            if (free() < buffer) add(Issue("STORAGE_LOW", "critical", "Needs ${buffer / 1_000_000} MB free to bridge a lost connection, has ${free() / 1_000_000} MB."))
+            if (client.link.value !is Link.Connected) add(Issue("NOT_SENDING", "warning", "Studio is not connected. Footage stays on this phone until it is, about ${minutesLeft()} minutes fit."))
+        } else if (free() < needed) add(Issue("STORAGE_LOW", "critical", "Needs ${needed / GB} GB free for this recording, has ${free() / GB} GB."))
         val (percent, charging) = battery()
         if (percent != null && percent < 10 && charging == false) add(Issue("BATTERY_CRITICAL", "critical", "Battery is at $percent %. Connect power."))
         else if (percent != null && percent < 30 && charging == false) add(Issue("BATTERY_LOW", "warning", "Battery is at $percent % and not charging."))
@@ -499,7 +508,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
             "preview" to json("mode" to previewMode, "lastFrameAgeMs" to camera.lastFrameMs.takeIf { it > 0 }?.let { (now - it).coerceAtLeast(0) }),
             "transfers" to json("active" to client.activeUploads, "unverifiedClips" to waiting.size, "unverifiedBytes" to waiting.sumOf { it.bytes }, "held" to copyHold),
             "flags" to flags(), "error" to error?.let { json("code" to it.code, "message" to it.message) },
-            "lensId" to lens()?.id, "zoom" to controls.zoom, "rotation" to totalRotation(), "segmentSeconds" to settings.value.segmentSeconds,
+            "lensId" to lens()?.id, "zoom" to controls.zoom, "rotation" to totalRotation(), "segmentSeconds" to settings.value.fileSeconds, "direct" to settings.value.direct,
         )
     }
 
@@ -509,6 +518,12 @@ class CameraController(private val app: Context) : StudioClient.Events {
     override val copyHold: String? get() {
         if (!state.busy) return null
         if (state != RecState.RECORDING || elapsed() < 10_000) return "The recording is just starting or ending"
+        if (settings.value.direct) {
+            // Here copying is what keeps the take alive: a full phone ends it. So only real trouble stops it, and nothing does when space runs out.
+            if ((minutesLeft() ?: 0) < 3) return null
+            if (thermal() == "critical") return "The phone is overheating"
+            return if (troubleAt?.let { mono() - it < minOf(calmMs, 10_000) } == true) "Frames were dropped a moment ago" else null
+        }
         if (thermal() == "serious" || thermal() == "critical") return "The phone is hot"
         val (percent, charging) = battery()
         if (percent != null && percent < 20 && charging != true) return "The battery is low"
@@ -534,7 +549,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
             "controls" to json("focusPoint" to (l?.afRegions == true), "focusLock" to (l != null && l.afModes.size > 1), "exposureLock" to (l?.aeLock == true),
                 "evMin" to (l?.run { evRange.lower * evStep } ?: 0f), "evMax" to (l?.run { evRange.upper * evStep } ?: 0f), "whiteBalance" to l?.awb.orEmpty()),
             "microphone" to app.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE),
-            "features" to listOf("cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics"),
+            "features" to listOf("cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct"),
             "limitations" to listOf("Reported by Android for this phone; confirm each format with a test recording"),
         )
     }
@@ -548,7 +563,11 @@ class CameraController(private val app: Context) : StudioClient.Events {
         synchronized(logs) { logs.addLast(stamped); while (logs.size > 300) logs.removeFirst() }
     }
     override fun onHostsLearned(hosts: List<String>, port: Int) { studio.value?.let { saveStudio(it.copy(hosts = hosts, port = port)) } }
-    override fun onVerified(sessionId: String, clipId: String) { store.verified(sessionId, clipId); scope.launch { publish() } }
+    override fun onVerified(sessionId: String, clipId: String) { 
+        store.verified(sessionId, clipId)
+        if (settings.value.direct && store.deleteVerified(sessionId, listOf(clipId))) scope.launch { if (session?.id == sessionId) session = store[sessionId]; sendManifest(sessionId); publish() }
+        else scope.launch { publish() }
+    }
     override fun onConnected() {
         scope.launch { client.send(capabilities()); publish(); client.send(health()); sendManifests() }
     }
@@ -662,6 +681,15 @@ class CameraController(private val app: Context) : StudioClient.Events {
                 if (n !in 15..300) bad("Files can be 15 to 300 seconds long")
                 later { saveSettings(settings.value.copy(segmentSeconds = n!!)); if (armed) openPipeline(); publish(); null }
             }
+            "SET_DIRECT" -> {
+                val on = args.bool("on") ?: bad("on is missing")
+                later {
+                    val old = settings.value
+                    saveSettings(old.copy(direct = on))
+                    if (armed && !state.busy && old.fileSeconds != settings.value.fileSeconds) openPipeline()
+                    publish(); null
+                }
+            }
             "SYNC_CUE" -> {
                 if (!armed || !visible) throw Refusal("NOT_ARMED", "DenCam is not armed and on screen")
                 if (cue.value != null) throw Refusal("BUSY", "A sync cue is already running")
@@ -766,7 +794,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
     private fun free() = runCatching { StatFs(mediaRoot.path).availableBytes }.getOrDefault(0)
     private fun minutesLeft(): Long? {
         val perSecond = if (rate > 0) rate else settings.value.format.bitrate / 8L
-        return ((free() - RESERVE) / perSecond / 60).coerceAtLeast(0)
+        return ((free() - if (settings.value.direct) HARD_RESERVE else RESERVE) / perSecond / 60).coerceAtLeast(0)
     }
     private fun battery(): Pair<Int?, Boolean?> {
         val i = app.registerReceiver(null as BroadcastReceiver?, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null to null
@@ -807,14 +835,14 @@ class CameraController(private val app: Context) : StudioClient.Events {
         VideoFormat(prefs.getInt("w", 1920), prefs.getInt("h", 1080), prefs.getInt("fps", 30), prefs.getString("codec", "h264")!!, prefs.getInt("bitrate", 16_000_000), prefs.getString("range", null)),
         prefs.getString("lens", null), prefs.getBoolean("audio", true), prefs.getInt("rotation", 0), prefs.getBoolean("autoArm", true),
         prefs.getBoolean("remoteArm", true), prefs.getBoolean("onboarded", false), prefs.getInt("segment", 60),
-        prefs.getBoolean("volumeKeys", false),
+        prefs.getBoolean("volumeKeys", false), prefs.getBoolean("direct", false),
     )
     private fun saveSettings(s: Settings) {
         prefs.edit {
             putString("name", s.name); putInt("w", s.format.width); putInt("h", s.format.height); putInt("fps", s.format.fps); putString("codec", s.format.codec)
             putInt("bitrate", s.format.bitrate); putString("lens", s.lensId); putBoolean("audio", s.audio); putInt("rotation", s.rotation)
             putBoolean("autoArm", s.autoArm); putBoolean("remoteArm", s.remoteArm); putBoolean("onboarded", s.onboarded); putInt("segment", s.segmentSeconds)
-            putString("range", s.format.dynamicRange); putBoolean("volumeKeys", s.volumeKeys)
+            putString("range", s.format.dynamicRange); putBoolean("volumeKeys", s.volumeKeys); putBoolean("direct", s.direct)
         }
         settings.value = s
     }

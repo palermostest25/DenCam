@@ -14,6 +14,8 @@ Allow an evening for this the first time. After that, a gig setup is: router on,
 2. On macOS allow notifications and, if asked, access to the local network. On Windows set this Wi-Fi to **Private**.
 3. Click "Choose where to save footage" and pick your external SSD. DenCam creates its own `DenCam` folder there. APFS or exFAT is best.
 
+4. In **Settings > After a recording** choose the folder in which Rekordbox saves its recordings. You find it in the preferences of Rekordbox.
+
 ## 3. Android phones
 
 1. [Install the APK](installation.md#android-phone) and open DenCam.
@@ -32,12 +34,16 @@ Read the battery warning in the [headless guide](headless-phone.md) first. Then 
 
 ```sh
 cd tools/headless-pixel
-./headless.sh install DenCam-1.1.1-android.apk
+./headless.sh install DenCam-1.2.0-android.apk
 ./headless.sh open     # unlock in the mirror window, allow permissions, finish setup
 ./headless.sh pair     # paste the link from Studio > Add camera > Copy link
 ```
 
-## 6. First test
+## 6. A phone with little storage
+
+Click its picture in Studio and turn on **Send footage straight to this Mac**. The footage then lives on your drive only, so connect the drive before you record. Keep this phone close to the router.
+
+## 7. First test
 
 1. Put each phone on its stand, connect power, open DenCam and tap **Dim for the stand**.
 2. In Studio press **Check cameras** and fix what it lists.
@@ -47,6 +53,6 @@ cd tools/headless-pixel
 
 If this works, continue with the [physical test plan](physical-device-test-plan.md). It includes a two-hour run, which no phone has passed yet.
 
-## 7. The show
+## 8. The show
 
 Use the [field guide](field-guide.md) as a checklist and keep [troubleshooting](troubleshooting.md) on the laptop.

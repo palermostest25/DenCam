@@ -35,6 +35,119 @@ public class NewFunctionTests
         Assert.Contains("Sim 1: simulated log line", await rig.Studio.ReportAsync("t"));
     }
 
+    /// <summary>Phone 1 has little storage: its files leave it during the recording. The other phone copies too, but steps aside when phone 1 falls behind.</summary>
+    [Fact]
+    public async Task Phone_with_little_storage_sends_straight_here_and_goes_first()
+    {
+        await using var rig = new Rig();
+        (rig.Studio.Settings.CopyWhileRecording, rig.Studio.LagSeconds) = (true, 6);
+        await rig.StartSim(2, "--segment", "2", "--clip-bytes", "2000000", "--fault", "1:lose-receipt", "--fault", "1:hot");
+        var (small, other) = (rig.Studio.Cameras.First(c => c.Name == "Sim 1"), rig.Studio.Cameras.First(c => c.Name == "Sim 2"));
+        rig.Studio.Settings.AutoTransfer = true;
+        Assert.True((await rig.Studio.SetDirectAsync(small, true)).Ok);
+        await Rig.Until(() => small.Direct, 5, "setting reported");
+        string State() => string.Join("\n", rig.Studio.Transfers.OrderBy(t => t.DeviceId).ThenBy(t => t.Clip.Seq).Select(t => $"{t.DeviceId[..4]} {t.Clip.File} {t.State} {t.Detail}")) + "\n" + string.Join("\n", rig.Studio.LogLines.TakeLast(15));
+        int Listed() => small.Manifests.Values.Sum(m => m.Arr("clips").Count());
+        int Safe(Camera c) => rig.Studio.Transfers.Count(t => t.DeviceId == c.Id && t.State == TransferState.Verified);
+
+        var s = await rig.Studio.RecordAsync("Small phone", rig.Studio.Cameras);
+        await Rig.Until(() => Safe(small) >= 5 && Safe(other) >= 3, 40, "both copied while recording", State);
+        Assert.Equal("RECORDING", small.RecState);
+        Assert.True(Listed() < rig.Studio.Transfers.Count(t => t.DeviceId == small.Id), "files left the phone");
+        Assert.Null(rig.Studio.PackUp);
+
+        await rig.Sim!.StandardInput.WriteLineAsync("offline 1 12");
+        await Rig.Until(() => rig.Studio.Alerts.Has(small.Id + "/offline"), 8, "offline alert");
+        Assert.Contains("stores the footage itself", rig.Studio.Alerts.Active.First(a => a.Key == small.Id + "/offline").Message);
+        var before = Safe(other);
+        await Rig.Until(() => Safe(other) > before, 10, "the other phone goes on meanwhile", State);
+        await Rig.Until(() => rig.Studio.Transfers.Any(t => t.DeviceId == other.Id && t.Detail == "Waits for Sim 1, which has little storage"), 20, "the other phone steps aside", State);
+        await Rig.Until(() => rig.Studio.WaitingSeconds(small) <= 2, 40, "caught up", State);
+        before = Safe(other);
+        await Rig.Until(() => Safe(other) > before, 20, "the other phone copies again", State);
+
+        await rig.Studio.StopAsync();
+        await Rig.Until(() => rig.Studio.PackUp is not null, 5, "says what is left");
+        await Rig.Until(() => rig.Studio.Complete(rig.Studio.Sessions.Find(s.Id)!), 60, "all here", State);
+        await Rig.Until(() => Listed() == 0, 40, "phone is empty, also after a lost receipt", State);
+        var record = rig.Studio.Sessions.Find(s.Id)!;
+        var clips = ClipInfo.From(record.Cameras.First(c => c.DeviceId == small.Id).Manifest).ToList();
+        Assert.Equal(Enumerable.Range(1, clips.Count), clips.Select(k => k.Seq)); // the timing of every file is still known
+        var (_, folder) = await rig.Studio.ExportForEditorsAsync(record, null);
+        Assert.Contains($"{clips.Count:000000}.mp4", File.ReadAllText(Path.Combine(folder!, "resolve-timeline.fcpxml")));
+    }
+
+    sealed class FakeAudio(Studio studio) : IAudioTools
+    {
+        public List<(double From, double Length)> Cuts = [];
+        public (string, double)? Measure(SessionRecord s) => s.MasterAudio == null ? null : (studio.Destination.Resolve(s.Folder, "audio", s.MasterAudio), 600_000);
+        public double? LengthOf(string file) => file.EndsWith("broken.wav") ? null : 600_000;
+        public Task<string> ImportAsync(SessionRecord s, string source)
+        {
+            Directory.CreateDirectory(studio.Destination.Resolve(s.Folder, "audio"));
+            File.Copy(source, studio.Destination.Resolve(s.Folder, "audio", "dj-master.wav"));
+            s.MasterAudio = "dj-master.wav";
+            return Task.FromResult("Imported.");
+        }
+        public Task<string> AlignAsync(SessionRecord s) { foreach (var c in s.Cameras) c.AudioOffsetMs = 200_000 + c.StartOffsetMs; return Task.FromResult("ok"); }
+        public void Cut(string source, double from, double length, string to) { Cuts.Add((from, length)); File.WriteAllText(to, "cut"); }
+    }
+
+    [Fact]
+    public async Task After_a_session_the_recording_is_found_cut_and_everything_is_ready()
+    {
+        await using var rig = new Rig();
+        var audio = new FakeAudio(rig.Studio);
+        rig.Studio.Audio = audio;
+        rig.Studio.Settings.CopyWhileRecording = true;
+        var dj = Directory.CreateDirectory(Path.Combine(rig.Dir, "dj", "2026")).FullName;
+        rig.Studio.Settings.DjFolder = Path.GetDirectoryName(dj)!;
+        await rig.StartSim(2, "--segment", "1");
+        var s = await rig.Studio.RecordAsync("Gig", rig.Studio.Cameras);
+        await Task.Delay(12_500);
+        Assert.False(await rig.Studio.FinishOnceAsync()); // never during a recording
+        await rig.Studio.StopAsync();
+        await Rig.Until(() => rig.Studio.Complete(s), 40, "all here");
+        List<string> told = [];
+        rig.Studio.Finished += (a, b) => told.Add(a + b);
+
+        Assert.True(await rig.Studio.FinishOnceAsync()); // no DJ recording yet
+        Assert.Contains("no DJ recording in them. Import it", rig.Studio.PackUp!.Value.Text);
+        Assert.True(rig.Studio.PackUp!.Value.Done);
+        Assert.False(await rig.Studio.FinishOnceAsync());
+
+        foreach (var (name, at) in new[] { ("old.wav", s.Started.AddMinutes(-1)), ("broken.wav", s.Stopped!.Value), ("cover.jpg", s.Stopped.Value), ("set.wav", s.Stopped.Value.AddSeconds(1)) })
+        {
+            File.WriteAllText(Path.Combine(dj, name), name);
+            File.SetLastWriteTimeUtc(Path.Combine(dj, name), at.UtcDateTime);
+        }
+        for (var i = 0; i < 60 && !await rig.Studio.FinishOnceAsync(); i++) await Task.Delay(500); // a file changed seconds ago may still be growing
+        Assert.Equal("set.wav", File.ReadAllText(rig.Studio.Destination.Resolve(s.Folder, "audio", "dj-master.wav")));
+        Assert.Contains("lined up and cut to the footage", rig.Studio.PackUp!.Value.Text);
+        Assert.Equal(2, told.Count);
+        var (from, length) = Assert.Single(audio.Cuts);
+        Assert.InRange(from, 199_000, 201_000);
+        Assert.InRange(length, 9_000, 25_000);
+        var last = Directory.GetDirectories(rig.Studio.Destination.Resolve(s.Folder, "exports")).Order().Last();
+        Assert.Contains("dj-recording-cut.wav", File.ReadAllText(Path.Combine(last, "premiere.xml")));
+        Assert.True(File.Exists(Path.Combine(last, "dj-recording-cut.wav")));
+    }
+
+    [Fact]
+    public async Task Copying_during_a_recording_is_on_once_and_can_be_turned_off_for_good()
+    {
+        var dir = Repo.Temp();
+        File.WriteAllText(Path.Combine(dir, "settings.json"), """{"copyWhileRecording":false,"copyLimitMBps":3,"parallelTransfers":2,"plannedMinutes":90}""");
+        await using (var a = new Studio(dir, new PlainProtector()))
+        {
+            Assert.Equal((true, 0, 4, 90), (a.Settings.CopyWhileRecording, a.Settings.CopyLimitMBps, a.Settings.ParallelTransfers, a.Settings.PlannedMinutes));
+            a.Settings.CopyWhileRecording = false;
+            a.SaveSettings();
+        }
+        await using var b = new Studio(dir, new PlainProtector());
+        Assert.False(b.Settings.CopyWhileRecording);
+    }
+
     [Fact]
     public async Task Saved_setup_returns_every_camera_to_its_own_format()
     {
@@ -163,6 +276,12 @@ public class NewFunctionTests
         Assert.Equal([1800, 1800, 300], with.Place(with.Tracks[0]).Select(p => p.Length));
         Assert.Equal(18_000, with.Frames);
         Assert.Equal([95_000, 215_032], with.Markers.Select(m => (int)m.At));
+
+        var cut = EditTimeline.Create(s, files, (@"E:\My SSD\DenCam\audio\dj-master.wav", 200_000))!;
+        Assert.Equal((90_000, 110_000), cut.Overlap()); // the recording ended before the last file
+        cut.Use(@"E:\cut.wav", cut.Overlap()!.Value);
+        Assert.Equal([[1, 1801, 3751], [5, 1805], [0]], cut.Tracks.Select(t => cut.Place(t).Select(p => p.Start).ToArray()).ToArray());
+        Assert.Equal((0, 110_000, @"E:\cut.wav"), (cut.Master!.Start, cut.Master.Length, cut.Master.Path));
 
         files.Remove("00000000-0000-4000-8000-000003000001"); // not copied yet
         var without = EditTimeline.Create(s, files, null)!;

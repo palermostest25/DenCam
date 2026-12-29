@@ -5,7 +5,9 @@
 - **No physical phone has been tested.** Long recordings, heat, battery drain, real Wi-Fi, microphone sound, lens switching, autofocus and 4K are unverified on every model. See the [test plan](physical-device-test-plan.md) and the [compatibility table](compatibility.md).
 - iPhone capture through the real camera has only been compiled. The Simulator has no camera, so tests there use generated frames.
 - The Android test ran Camera2 and the codec path in an emulator with a generated picture at 720p30 H.264. HEVC, HDR, Log and 4K were only compiled or checked with generated frames. The longest run was 30 minutes in that emulator.
-- Copying during a recording was tested with simulators only. Real phones share heat, storage and radio between both jobs. It is off until you turn it on.
+- Copying during a recording was tested with simulators only. Real phones share heat, storage and radio between both jobs. It is on by default; turn it off in Settings if a phone gets hot or drops frames.
+- Sending straight to Studio was tested with simulators, an Android emulator and generated frames, not on a phone that is really short of space.
+- Cutting the DJ recording was tested with generated sound, and finding it in the Rekordbox folder by file times, not with Rekordbox itself.
 - DaVinci Resolve, Final Cut Pro and Premiere Pro were not available to import the exported timelines. The files were checked against Apple's FCPXML definition and with OpenTimelineIO.
 - OBS was tested with OBS Studio 32 on Linux: login, recording, scenes and the picture. OBS on Mac and Windows uses the same connection.
 - Signing with Feather was checked with its signing engine and a self-made certificate, not on an iPhone.
@@ -26,6 +28,9 @@
 - **Live pictures for OBS** are previews up to 1280 × 720 with some delay. They are made for a stream with modest demands. The full quality is only in the recording.
 - **Volume keys** start and stop only on Android and only while DenCam is on screen. iOS does not offer this to apps.
 - **HDR (HLG) and Apple Log** are offered only where the phone reports them, and need HEVC. Log needs grading. Mixing SDR, HDR and Log angles costs time in the edit.
+
+- **A phone that sends straight to Studio** has no second copy: once a file is verified, your drive holds the only one. Make a backup at home. If the connection or the drive is gone for longer than the phone has room, its recording still ends.
+- It sends finished files, not a live stream. That is on purpose: a live stream loses picture whenever the Wi-Fi does, files do not.
 
 ## Not possible
 

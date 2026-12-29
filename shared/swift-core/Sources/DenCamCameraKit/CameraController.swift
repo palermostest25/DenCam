@@ -12,6 +12,11 @@ public struct Issue: Equatable, Sendable, Identifiable { public let code: String
 
 public struct CameraSettings: Codable, Equatable, Sendable {
     public var name = "iPhone", format = VideoFormat.standard, lensId: String?, audio = true, rotation = 0, autoArm = true, remoteArm = true, onboarded = false, segmentSeconds = 60.0
+    private var directOn: Bool? // optional, so settings saved by older versions still load
+    /// Every file goes to Studio at once and leaves this phone after Studio verified it. For phones with little storage.
+    public var direct: Bool { get { directOn ?? false } set { directOn = newValue } }
+    /// Short files, so that little has to wait on the phone.
+    public var fileSeconds: Double { direct ? min(segmentSeconds, 15) : segmentSeconds }
     public init() {}
 }
 
@@ -181,7 +186,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         guard !state.busy else { return }
         var s = settings
         change(&s)
-        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.segmentSeconds != settings.segmentSeconds)
+        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.fileSeconds != settings.fileSeconds)
         settings = s
         save(s, "settings")
         if reopen { Task { await openPipeline(); client.send(capabilities()) } }
@@ -265,7 +270,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         guard let lens else { return pipelineError("No usable camera was found") }
         guard lens.supports(s.format) else { return pipelineError("\(lens.name) does not support \(s.format.label)") }
         let take = Take()
-        let r = SegmentRecorder(queue: source.queue, format: s.format, audio: s.audio && facts.microphoneAllowed, segmentSeconds: s.segmentSeconds) { [weak self, store, io] e in
+        let r = SegmentRecorder(queue: source.queue, format: s.format, audio: s.audio && facts.microphoneAllowed, segmentSeconds: s.fileSeconds) { [weak self, store, io] e in
             let owner = self
             // The journal is written in order, off the capture queue, before the event counts as having happened.
             io.async { if let s = take.session { Self.journal(e, s, store) { change in Task { @MainActor [weak owner] in owner?.recorderEvent(change) } } } }
@@ -491,7 +496,11 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         if !visible { list.append(Issue("APP_HIDDEN", "Open DenCam on the phone. iOS stops the camera when the app is not on screen.")) }
         if armed, latestFrame.value == 0 || Mono.now - latestFrame.value > 2000 { list.append(Issue("NO_FRAMES", "The camera is not delivering images.")) }
         let needed = Int64(s.format.bitrate) / 8 * 60 * Int64(minutes) * 11 / 10 + Self.reserve, free = free()
-        if free < needed { list.append(Issue("STORAGE_LOW", "Needs \(needed / 1_000_000_000) GB free for this recording, has \(free / 1_000_000_000) GB.")) }
+        if s.direct {
+            let buffer = Self.hardReserve + Int64(s.format.bitrate) / 8 * 120 // two minutes for a link that stops
+            if free < buffer { list.append(Issue("STORAGE_LOW", "Needs \(buffer / 1_000_000) MB free to bridge a lost connection, has \(free / 1_000_000) MB.")) }
+            if case .connected = client.link {} else { list.append(Issue("NOT_SENDING", critical: false, "Studio is not connected. Footage stays on this phone until it is, about \(roomMinutes) minutes fit.")) }
+        } else if free < needed { list.append(Issue("STORAGE_LOW", "Needs \(needed / 1_000_000_000) GB free for this recording, has \(free / 1_000_000_000) GB.")) }
         if let p = facts.batteryPercent, facts.charging == false {
             if p < 10 { list.append(Issue("BATTERY_CRITICAL", "Battery is at \(p) %. Connect power.")) }
             else if p < 30 { list.append(Issue("BATTERY_LOW", critical: false, "Battery is at \(p) % and not charging.")) }
@@ -535,14 +544,14 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         set(\.stats, state.busy ? s : RecorderStats())
         set(\.elapsedMs, state.busy ? elapsed(s) : 0)
         set(\.freeBytes, free())
-        let perSecond = rate > 0 ? rate : Int64(settings.format.bitrate / 8)
-        set(\.minutesLeft, max(0, (freeBytes - Self.reserve) / max(perSecond, 1) / 60))
+        set(\.minutesLeft, roomMinutes)
         set(\.issues, armed && !state.busy ? preflight(0) : [])
         set(\.sessions, store.all)
         set(\.lastFrameMs, latestFrame.value)
         client.send(stateMessage(now, s))
     }
 
+    private var roomMinutes: Int64 { max(0, (free() - (settings.direct ? Self.hardReserve : Self.reserve)) / max(rate > 0 ? rate : Int64(settings.format.bitrate / 8), 1) / 60) }
     private func elapsed(_ s: RecorderStats) -> Int64 { session?.firstSampleMonoMs.map { max(0, Mono.ms(s.lastPts) - $0) } ?? 0 }
 
     private var flags: [JSON] {
@@ -569,7 +578,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         return ["type": "STATE", "seq": JSON(seq), "monoMs": JSON(now), "state": JSON(state.rawValue), "armed": JSON(armed), "visible": JSON(visible), "sessionId": JSON(showing?.id), "sessionName": JSON(showing?.name),
                 "format": settings.format.json(audio: settings.audio), "recording": recording, "preview": ["mode": JSON(previewMode), "lastFrameAgeMs": last > 0 ? JSON(max(0, now - last)) : .null],
                 "transfers": ["active": JSON(client.uploads.count), "unverifiedClips": JSON(waiting.count), "unverifiedBytes": JSON(waiting.reduce(0) { $0 + $1.bytes }), "held": JSON(copyHold)],
-                "flags": .array(flags), "error": error.map { ["code": JSON($0.code), "message": JSON($0.message)] } ?? .null, "lensId": JSON(lens?.id), "zoom": JSON(controls.zoom), "rotation": JSON(rotation), "segmentSeconds": JSON(Int(settings.segmentSeconds))]
+                "flags": .array(flags), "error": error.map { ["code": JSON($0.code), "message": JSON($0.message)] } ?? .null, "lensId": JSON(lens?.id), "zoom": JSON(controls.zoom), "rotation": JSON(rotation), "segmentSeconds": JSON(Int(settings.fileSeconds)), "direct": JSON(settings.direct)]
     }
 
     public var isRecording: Bool { state == .recording }
@@ -578,6 +587,13 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     public var copyHold: String? {
         guard state.busy else { return nil }
         guard state == .recording, elapsedMs >= 10_000 else { return "The recording is just starting or ending" }
+        if settings.direct {
+            // Here copying is what keeps the take alive: a full phone ends it. So only real trouble stops it, and nothing does when space runs out.
+            if roomMinutes < 3 { return nil }
+            if Self.thermal == "critical" { return "The phone is overheating" }
+            if let t = troubleAt, Mono.now - t < min(calm, 10_000) { return "Frames were dropped a moment ago" }
+            return nil
+        }
         if ["serious", "critical"].contains(Self.thermal) { return "The phone is hot" }
         if let p = facts.batteryPercent, p < 20, facts.charging != true { return "The battery is low" }
         if let t = troubleAt, Mono.now - t < calm { return "Frames were dropped a moment ago" }
@@ -598,7 +614,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         var limits: [JSON] = ["iOS stops the camera when DenCam leaves the screen or the phone locks"]
         if source.simulated { limits.insert("Simulated camera: no real footage", at: 0) }
         return ["type": "CAPABILITIES", "lenses": .array(source.lenses.map(\.json)), "microphone": true, "limitations": .array(limits),
-                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics"],
+                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct"],
                 "controls": ["focusPoint": JSON(c.focusPoint), "focusLock": JSON(c.focusLock), "exposureLock": JSON(c.exposureLock), "evMin": JSON(c.evMin), "evMax": JSON(c.evMax), "whiteBalance": .array(c.whiteBalance.map { JSON($0) })]]
     }
 
@@ -617,7 +633,16 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         (s.hosts, s.port) = (Array(hosts.prefix(8)), port)
         if s != studio { studio = s; save(s, "studio"); client.remember(s) }
     }
-    public func verified(session id: String, clip: String) { do { try store.verified(id, clip) } catch { log("Receipt was not saved: \(error.localizedDescription)") }; publish() }
+    public func verified(session id: String, clip: String) {
+        do {
+            try store.verified(id, clip)
+            if settings.direct, try store.deleteVerified(id, [clip]) {
+                if session?.id == id { session = store[id] }
+                sendManifest(id)
+            }
+        } catch { log("Receipt was not saved: \(error.localizedDescription)") }
+        publish()
+    }
     public func connected() { client.send(capabilities()); publish(); client.send(health()); sendManifests() }
     public func received(_ f: Frame) {
         switch f.type {
@@ -754,6 +779,9 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
             try idle()
             guard let n = args["seconds"].int, (15...300).contains(n) else { throw bad("Files can be 15 to 300 seconds long") }
             return later { [self] in try await change { $0.segmentSeconds = Double(n) }; return .null }
+        case "SET_DIRECT":
+            guard let on = args["on"].bool else { throw bad("on is missing") }
+            return later { [self] in try await change { $0.direct = on }; return .null }
         case "DIAGNOSTICS": return later { [self] in ["lines": .array(logLines.suffix(200).map { JSON($0) })] }
         case "CANCEL_TRANSFER": return later { [self] in if let id = args["clipId"].string { client.cancelUpload(id) }; return .null }
         case "DELETE_VERIFIED":
@@ -767,7 +795,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     private func change(_ edit: (inout CameraSettings) -> Void) async throws {
         var s = settings
         edit(&s)
-        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.segmentSeconds != settings.segmentSeconds)
+        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.fileSeconds != settings.fileSeconds)
         settings = s
         save(s, "settings")
         if reopen {

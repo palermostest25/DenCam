@@ -1,11 +1,11 @@
 {
   "type": "STATE",
   "seq": 4,
-  "monoMs": 18135141,
+  "monoMs": 18135108,
   "state": "RECORDING",
   "armed": true,
   "visible": true,
-  "sessionId": "74a2cb73-fdd1-47e5-a0da-fb620f710326",
+  "sessionId": "c3c70f80-760e-4b03-8b73-2764b5a484e8",
   "sessionName": "Perth DJ Hub",
   "format": {
     "width": 1920,
@@ -16,18 +16,18 @@
     "audio": true
   },
   "recording": {
-    "firstSampleMonoMs": 18134480,
-    "requestedStartMonoMs": 18134437,
-    "elapsedMs": 507,
+    "firstSampleMonoMs": 18134455,
+    "requestedStartMonoMs": 18134439,
+    "elapsedMs": 509,
     "samples": 15,
     "dropped": 0,
-    "lastSampleAgeMs": 154,
+    "lastSampleAgeMs": 144,
     "segments": 1,
     "bytes": 9000008
   },
   "preview": {
     "mode": "grid",
-    "lastFrameAgeMs": 540
+    "lastFrameAgeMs": 501
   },
   "transfers": {
     "active": 0,
@@ -42,5 +42,6 @@
   "lensId": "0",
   "zoom": 1.0,
   "rotation": 0,
-  "segmentSeconds": 60
+  "segmentSeconds": 60,
+  "direct": false
 }

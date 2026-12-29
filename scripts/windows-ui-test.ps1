@@ -85,6 +85,8 @@ try {
     $tile = $A::FromHandle($studio.MainWindowHandle).FindAll("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))) | Where-Object { $_.Current.Name -like "*Sim 1*" -or $_.FindFirst("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1"))) } | Select-Object -First 1
     $tile.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Find "AutomationIdProperty" "OpenFraming" | Out-Null
+    (Find "AutomationIdProperty" "SendDirect").GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    WaitFor { (Get-ChildItem "$work\phones" -Recurse -Filter "gone.json" | Get-Content -Raw) -match "[0-9a-f]{8}-" } "files leave the phone with little storage while it records"
     Start-Sleep 3
     Shot "4b-inspector"
     Press (Find "AutomationIdProperty" "OpenFraming")
@@ -106,14 +108,19 @@ try {
     WaitFor { $f = Get-ChildItem $ssd -Recurse -Filter "*.mp4"; $n = $f.Count; $script:same = if ($n -eq $script:last) { $script:same + 1 } else { 0 }; $script:last = $n
         $n -ge 8 -and $script:same -ge 10 -and -not (Get-ChildItem $ssd -Recurse -Filter "*.part") } "all clips copied and published" 120
     Shot "6-verified"
+    WaitFor { Get-ChildItem $ssd -Recurse -Filter "resolve-timeline.fcpxml" } "editor files written without a click"
+    Press (Find "AutomationIdProperty" "NavCameras")
+    Find "AutomationIdProperty" "PackUp" | Out-Null
+    Start-Sleep 1
+    Shot "6a-pack-up"
     Press (Find "AutomationIdProperty" "NavSessions"); Shot "7-sessions"
     Press (Find "AutomationIdProperty" "ExportForEditing")
     Find "AutomationIdProperty" "PrimaryButton" 20 | Out-Null
     Shot "7a-export"
     Press (Find "AutomationIdProperty" "CloseButton")
-    WaitFor { (Get-ChildItem $ssd -Recurse -Filter "resolve-timeline.fcpxml").Count -eq 1 } "editor files written"
+    WaitFor { @(Get-ChildItem $ssd -Recurse -Filter "resolve-timeline.fcpxml").Count -eq 2 } "editor files written on request, next to the first ones"
     Press (Find "AutomationIdProperty" "NavSettings"); Shot "8-settings"
-    foreach ($n in "ObsEnabled", "CheckNow") {
+    foreach ($n in "FinishAutomatically", "ObsEnabled", "CheckNow") {
         $e = Find "AutomationIdProperty" $n
         $e.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
         Shot "8-$n"

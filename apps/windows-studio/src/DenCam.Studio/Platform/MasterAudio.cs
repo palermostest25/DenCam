@@ -5,33 +5,59 @@ using NAudio.Wave;
 namespace DenCam.Studio.Platform;
 
 /// <summary>Decodes with Windows Media Foundation and lines each angle up with the clean DJ recording.</summary>
-static class MasterAudio
+sealed class MasterAudio(Core.Studio core) : IAudioTools
 {
-    public static readonly string[] Extensions = [".wav", ".flac", ".aiff", ".aif", ".mp3", ".m4a"];
-
     static float[] Envelope(IEnumerable<string> files)
     {
         List<float> all = [];
         foreach (var f in files)
         {
-            using WaveStream reader = Path.GetExtension(f).ToLowerInvariant() is ".aif" or ".aiff" ? new AiffFileReader(f) : new MediaFoundationReader(f);
+            using var reader = Open(f);
             var samples = reader.ToSampleProvider();
             all.AddRange(AudioAlign.Envelope(Mono(samples), samples.WaveFormat.SampleRate));
         }
         return [.. all];
     }
 
-    /// <summary>Path and length of the imported DJ recording, or null when there is none within reach.</summary>
-    public static (string Path, double Length)? Measure(Core.Studio core, SessionRecord s)
+    public (string Path, double Length)? Measure(SessionRecord s)
     {
         if (s.MasterAudio == null) return null;
         try
         {
             var path = core.Destination.Resolve(s.Folder, "audio", s.MasterAudio);
-            using WaveStream reader = Path.GetExtension(path).ToLowerInvariant() is ".aif" or ".aiff" ? new AiffFileReader(path) : new MediaFoundationReader(path);
-            return (path, reader.TotalTime.TotalMilliseconds);
+            return LengthOf(path) is { } length ? (path, length) : null;
         }
-        catch (Exception e) when (e is COMException or InvalidOperationException or IOException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    static WaveStream Open(string f) => Path.GetExtension(f).ToLowerInvariant() is ".aif" or ".aiff" ? new AiffFileReader(f) : new MediaFoundationReader(f);
+
+    public double? LengthOf(string file)
+    {
+        try { using var reader = Open(file); return reader.TotalTime.TotalMilliseconds; }
+        catch (Exception e) when (e is COMException or InvalidOperationException or IOException or FormatException or UnauthorizedAccessException) { return null; }
+    }
+
+    public void Cut(string source, double from, double length, string to)
+    {
+        // WAV files are read directly, which keeps their full bit depth. The others are decoded from the start, because seeking in them is not exact.
+        using var reader = Path.GetExtension(source).Equals(".wav", StringComparison.OrdinalIgnoreCase) ? new WaveFileReader(source) : Open(source);
+        var f = reader.WaveFormat;
+        long Bytes(double ms) => (long)Math.Round(ms * f.SampleRate / 1000) * f.BlockAlign;
+        long skip = Bytes(from), left = Bytes(length);
+        if (reader is WaveFileReader) (reader.Position, skip) = (Math.Min(skip, reader.Length), 0);
+        using var writer = new WaveFileWriter(to, f);
+        var buffer = new byte[f.BlockAlign * 16384];
+        int n;
+        while (left > 0 && (n = reader.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            var start = (int)Math.Min(skip, n);
+            skip -= start;
+            var use = (int)Math.Min(left, n - start);
+            writer.Write(buffer, start, use);
+            left -= use;
+        }
+        if (writer.Length == 0) throw new InvalidDataException("Nothing to cut");
     }
 
     static IEnumerable<float> Mono(ISampleProvider p)
@@ -48,20 +74,20 @@ static class MasterAudio
             }
     }
 
-    public static async Task<string> ImportAsync(Core.Studio core, SessionRecord s, string source)
+    public async Task<string> ImportAsync(SessionRecord s, string source)
     {
         if (core.Destination.Check(new FileInfo(source).Length).Status != DestinationStatus.Ready) return "The footage drive is not ready.";
         var target = core.Destination.Resolve(s.Folder, "audio", "dj-master" + Path.GetExtension(source).ToLowerInvariant());
         if (File.Exists(target)) return "This session already has a master recording. Move it away first; DenCam never replaces it.";
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        await Task.Run(() => { File.Copy(source, target + ".part"); File.Move(target + ".part", target); });
+        await Task.Run(() => { File.Copy(source, target + ".part", true); File.Move(target + ".part", target); });
         s.MasterAudio = Path.GetFileName(target);
         core.Sessions.Save(s);
         core.WriteSessionFile(s);
         return "Imported.";
     }
 
-    public static async Task<string> AlignAsync(Core.Studio core, SessionRecord s)
+    public async Task<string> AlignAsync(SessionRecord s)
     {
         if (s.MasterAudio == null) return "Import the DJ recording first.";
         var master = core.Destination.Resolve(s.Folder, "audio", s.MasterAudio);

@@ -1,12 +1,12 @@
 {
   "type": "HEALTH",
-  "monoMs": 18134091,
+  "monoMs": 18134096,
   "battery": {
     "percent": 87,
     "charging": false
   },
   "storage": {
-    "freeBytes": 47830372352,
+    "freeBytes": 50574868480,
     "totalBytes": 134145380352,
     "reserveBytes": 2000000000
   },

@@ -62,6 +62,41 @@ async def gentle_copy(studio, link, sid):
     assert rate < 0.3 and not ffprobe(path)[2]
 
 
+async def straight_to_studio(studio, link):
+    """For a phone with little storage: finished files leave it during the take, and only after Studio verified them."""
+    assert (await link.command("SET_DIRECT", args={"on": True}))[1]["ok"]
+    await link.wait(lambda c: c.state["direct"] and c.state["segmentSeconds"] <= 15 and c.state["state"] in ("READY", "INTERRUPTED", "COMPLETE"), 20, "direct mode")
+    sid, ack, res = await studio.record_start(link, "Straight to Studio")
+    assert res and res["ok"], (ack, res)
+    moved, during, end = [], 0, time.monotonic() + 240
+    while time.monotonic() < end:
+        link = await fresh_link(studio)
+        if len(moved) == 2 and not during:
+            assert link.state["state"] == "RECORDING", link.state["state"]
+            during = len(moved)
+            assert (await link.command("STOP", sid))[1]["ok"]
+        m = link.manifests.get(sid)
+        left = [c["clipId"] for c in m["clips"]] if m else []
+        if during and m["state"] == "COMPLETE" and not left:
+            break
+        if not left or left[0] in moved:  # the receipt is on its way
+            await asyncio.sleep(0.2)
+            continue
+        try:
+            path = await studio.transfer(link, sid, left[0], timeout=30, whileRecording=True, maxBytesPerSec=6_000_000)
+        except (proto.ProtocolError, TimeoutError, OSError, AttributeError) as e:  # the recorder goes first, or a frozen test machine lost the connection
+            print("asking again:", e)
+            await asyncio.sleep(2)
+            continue
+        assert not ffprobe(path)[2]
+        moved.append(left[0])
+    else:
+        raise AssertionError(f"files did not leave the phone: {len(moved)} moved")
+    print(f"{during} files left the phone during the take, {len(moved)} in all; nothing is left on it")
+    assert (await link.command("SET_DIRECT", args={"on": False}))[1]["ok"]
+    return link
+
+
 async def fresh_link(studio, old=None, timeout=60):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -242,6 +277,9 @@ async def main():
         await gentle_copy(studio, link, sid4)
         assert link.state["state"] == "RECORDING"
         assert (await link.command("STOP", sid4))[1]["ok"]
+        step("Straight to Studio: a phone with little storage")
+        await link.wait_state("READY", "INTERRUPTED", "COMPLETE")
+        await straight_to_studio(studio, link)
     print("\nPASS")
 
 

@@ -42,6 +42,12 @@ static class Notifier
     {
         try { AppNotificationManager.Default.Register(); registered = true; }
         catch (Exception e) { core.Log($"Windows notifications unavailable, using in-app alerts only: {e.Message}"); }
+        core.Finished += (title, text) => ui.TryEnqueue(() =>
+        {
+            if (!registered) return;
+            try { AppNotificationManager.Default.Show(new AppNotificationBuilder().AddText(title).AddText(text).MuteAudio().BuildNotification()); }
+            catch (Exception e) { core.Log($"Notification failed: {e.Message}"); }
+        });
         core.Alerts.Notify += a => ui.TryEnqueue(() =>
         {
             if (core.Settings.MuteWarnings && a.Severity < Severity.Critical) return;

@@ -39,9 +39,9 @@ struct Setup: View {
                     ForEach(options, id: \.self) { Text("\($0.label), \($0.bitrate / 1_000_000) Mb/s").tag($0) }
                 }
                 choice("Extra rotation", Binding(get: { c.settings.rotation }, set: { r in c.update { $0.rotation = r } })) { ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) } }
-                choice("File length", Binding(get: { Int(c.settings.segmentSeconds) }, set: { n in c.update { $0.segmentSeconds = Double(n) } })) {
-                    ForEach(Array(Set([30, 60, 120, 300, Int(c.settings.segmentSeconds)])).sorted(), id: \.self) { Text($0 < 60 ? "\($0) s" : "\($0 / 60) min").tag($0) }
-                }
+                choice("File length", Binding(get: { Int(c.settings.fileSeconds) }, set: { n in c.update { $0.segmentSeconds = Double(n) } })) {
+                    ForEach(Array(Set([30, 60, 120, 300, Int(c.settings.fileSeconds)])).sorted(), id: \.self) { Text($0 < 60 ? "\($0) s" : "\($0 / 60) min").tag($0) }
+                }.disabled(c.settings.direct)
                 Note("If the phone loses power, the file being written is lost. Shorter files lose less.")
                 toggle("Scratch audio", "Records the phone microphone to help line up angles", \.audio)
             }.disabled(!idle)
@@ -49,6 +49,7 @@ struct Setup: View {
                 Text("At a gig").font(.headline)
                 toggle("Arm when opened", "Start the camera as soon as DenCam opens. It never records by itself.", \.autoArm)
                 toggle("Studio may arm", "Only while DenCam is open on this phone", \.remoteArm)
+                toggle("Send footage straight to Studio", "For a phone with little storage. Records full-quality files of 15 seconds, sends each one at once, and deletes it here when Studio has checked its copy. If the connection stops, files stay here until it is back.", \.direct)
                 Note("Before the show: connect power, turn on Do Not Disturb, and keep DenCam on screen. To lock the phone to DenCam, turn on Settings > Accessibility > Guided Access, then triple-click the side button here.")
             }.disabled(!idle)
             Panel { Text("Permissions").font(.headline); Permissions() }

@@ -23,17 +23,18 @@ Write down once: date, DenCam version, router, laptop. Per phone: model, OS vers
 
 ## 2. A short take that tries the functions
 
-Play music with a clear beat, and record it in Rekordbox. In Settings turn on **Global shortcuts** and **Copy finished files during a recording**. Set the file length to 15 seconds on one phone. If you use OBS, turn on the connection, **Start and stop the OBS recording** and **Offer camera pictures**, then **Add scenes to OBS**.
+Play music with a clear beat, and record it in Rekordbox. In Settings turn on **Global shortcuts**, check that **Copy finished files during a recording** is on, and choose the folder of your Rekordbox recordings. Set the file length to 15 seconds on one phone. Turn on **Send footage straight to this Mac** for the phone with little storage and note its free space. If you use OBS, turn on the connection, **Start and stop the OBS recording** and **Offer camera pictures**, then **Add scenes to OBS**.
 
 | # | Do | Pass when |
 | --- | --- | --- |
 | 6 | With Rekordbox in front, press the start shortcut | All tiles show REC; OBS records; Rekordbox keeps its focus after |
 | 7 | **Sync cue**, with all cameras seeing the laptop | All screens flash and beep together |
 | 8 | Wait 3 minutes | The 15-second files get verified while REC continues, with no dropped frames |
+| 8a | Look at the phone with little storage, then take it out of Wi-Fi reach for 3 minutes and bring it back | Free space stays level; its files collect while it is away and leave after it is back; REC never stops |
 | 9 | Lock the iPhone, and open it again. Start it again from its settings | "Interrupted", honestly; the others go on |
 | 10 | Force-stop DenCam on one Android phone, open it again | Finished files are there, the last one is marked, nothing records by itself |
 | 11 | Stop with the shortcut, confirm, wait for "verified" | OBS stopped too |
-| 12 | Import the DJ recording, **Line up angles**, **Export for editing**, open the file in your editor | All angles in place; the flash is on the same frame, give or take one, in each |
+| 12 | Save the Rekordbox recording and wait for **You can pack up**. Note how long it took. Open the newest file in `exports` in your editor | All angles in place; the flash is on the same frame, give or take one, in each |
 | 13 | `check-footage.sh` on the session, and play one file per phone with sound | No errors. Format, HDR and orientation are what you chose |
 
 ## 3. Things that go wrong
