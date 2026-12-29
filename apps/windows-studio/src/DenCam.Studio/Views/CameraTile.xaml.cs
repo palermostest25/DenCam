@@ -56,7 +56,7 @@ public sealed partial class CameraTile : UserControl
         List<string> facts = [c.Paired.Model];
         if (h.Obj("battery").Int("percent") is { } b) facts.Add($"{b} %{(h.Obj("battery").Bool("charging") == true ? " charging" : "")}");
         if (h.Obj("storage").Int("freeBytes") is { } free) facts.Add($"{Ui.Size(free)}{(h.Int("estimatedMinutesRemaining") is { } m ? $", ~{(m > 120 ? m / 60 + " h" : m + " min")}{(c.Direct ? " spare" : "")}" : "")}");
-        if (c.Direct) facts.Add(App.Core.WaitingSeconds(c) is > 0 and var s ? $"sending straight here, {s} s waiting" : "sends straight here");
+        if (c.Direct) facts.Insert(0, App.Core.WaitingSeconds(c) is > 0 and var s ? $"Straight here, {s} s waiting" : "Sends straight here");
         if (h.Str("thermal") is "serious" or "critical") facts.Add("hot");
         HealthText.Text = string.Join("   ", facts);
         ToolTipService.SetToolTip(HealthText, HealthText.Text);

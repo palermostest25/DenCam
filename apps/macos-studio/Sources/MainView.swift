@@ -213,7 +213,7 @@ struct Tile: View {
     private var line: String {
         guard camera.direct else { return camera.healthLine }
         let s = studio.waitingSeconds(camera)
-        return camera.healthLine + "   " + (s > 0 ? "sending straight here, \(s) s waiting" : "sends straight here")
+        return (s > 0 ? "Straight here, \(s) s waiting   " : "Sends straight here   ") + camera.healthLine
     }
 
     var body: some View {

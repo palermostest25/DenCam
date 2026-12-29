@@ -66,6 +66,8 @@ async def straight_to_studio(studio, link):
     """For a phone with little storage: finished files leave it during the take, and only after Studio verified them."""
     assert (await link.command("SET_DIRECT", args={"on": True}))[1]["ok"]
     await link.wait(lambda c: c.state["direct"] and c.state["segmentSeconds"] <= 15 and c.state["state"] in ("READY", "INTERRUPTED", "COMPLETE"), 20, "direct mode")
+    await asyncio.sleep(1)  # the camera was opened again for the shorter files; wait for its pictures
+    await link.wait(lambda c: 0 <= (c.state["preview"]["lastFrameAgeMs"] or 9999) < 1000, 30, "pictures")
     sid, ack, res = await studio.record_start(link, "Straight to Studio")
     assert res and res["ok"], (ack, res)
     moved, during, end = [], 0, time.monotonic() + 240
