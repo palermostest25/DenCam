@@ -68,7 +68,14 @@ final class CameraUITests: XCTestCase {
         tap(app.buttons["Save to Files"])
         // The picker is drawn by another process, which can take a while on a loaded machine.
         let picker = app.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move', 'Cancel'}")).firstMatch
-        let shown = picker.waitForExistence(timeout: 60)
+        var shown = picker.waitForExistence(timeout: 60)
+        if !shown { // On a freshly started Simulator iOS sometimes leaves its own save window blank. Close it and open it once more, as a person would.
+            shot("10-export-blank")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.09)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+            Thread.sleep(forTimeInterval: 2)
+            tap(app.buttons["Save to Files"])
+            shown = picker.waitForExistence(timeout: 90)
+        }
         shot("10-export")
         XCTAssert(shown, "The save window did not open: \(app.debugDescription)")
     }
