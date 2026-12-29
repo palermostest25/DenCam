@@ -81,6 +81,9 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     @ObservationIgnored private var warned: Set<String> = []
     /// Last dropped frame or stall of this take. Copying and previews step back for a minute.
     @ObservationIgnored private var troubleAt: Int64?
+    /// Busy test computers lose frames all the time, so tests may shorten the minute. A real camera always keeps it.
+    @ObservationIgnored public var simulatedCalmMs: Int64 = 60_000
+    private var calm: Int64 { source.simulated ? simulatedCalmMs : 60_000 }
     @ObservationIgnored private var seenDropped: Int64 = 0
     @ObservationIgnored private var loggedDropped: (at: Int64, count: Int64) = (0, 0)
     @ObservationIgnored private var answers: [String: [JSON]] = [:]
@@ -577,7 +580,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         guard state == .recording, elapsedMs >= 10_000 else { return "The recording is just starting or ending" }
         if ["serious", "critical"].contains(Self.thermal) { return "The phone is hot" }
         if let p = facts.batteryPercent, p < 20, facts.charging != true { return "The battery is low" }
-        if let t = troubleAt, Mono.now - t < 60_000 { return "Frames were dropped a moment ago" }
+        if let t = troubleAt, Mono.now - t < calm { return "Frames were dropped a moment ago" }
         return nil
     }
 
@@ -786,7 +789,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
 
     private func applyPreviewMode() {
         // On a hot or struggling phone previews slow down first; the recorder always comes first.
-        let hot = ["serious", "critical"].contains(Self.thermal) || state == .recording && troubleAt.map { Mono.now - $0 < 60_000 } == true
+        let hot = ["serious", "critical"].contains(Self.thermal) || state == .recording && troubleAt.map { Mono.now - $0 < calm } == true
         switch previewMode {
         case "off": previews.configure(intervalMs: 0, width: 480)
         case "live": previews.configure(intervalMs: hot ? 200 : 40, width: hot ? 640 : 1280)

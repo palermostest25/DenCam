@@ -90,6 +90,7 @@ let signedUntil: Date? = {
             let c = CameraController(root: root, identity: try DeviceIdentity.load(), facts: PhoneFacts(), source: source)
             #if targetEnvironment(simulator)
             if case let s = UserDefaults.standard.double(forKey: "segment"), s > 0 { c.update { $0.segmentSeconds = s } }
+            if case let ms = UserDefaults.standard.integer(forKey: "calm"), ms > 0 { c.simulatedCalmMs = Int64(ms) }
             #endif
             camera = c
             problem = nil

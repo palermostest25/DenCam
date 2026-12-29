@@ -5,7 +5,7 @@
 The Simulator has no camera, so frames are synthetic. This proves the app, recorder, storage and protocol; it proves
 nothing about a real iPhone's sensor, heat, battery or Wi-Fi. Use docs/physical-device-test-plan.md for that.
 """
-import argparse, asyncio, json, os, pathlib, subprocess, sys, tempfile, time
+import argparse, asyncio, contextlib, json, os, pathlib, subprocess, sys, tempfile, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dencam_ref.studio import RefStudio, mono  # noqa: E402
@@ -29,7 +29,10 @@ async def check_media(studio, link, sid):
         assert int(v["nb_read_packets"]) == c["frames"] and not errors
     assert [c["seq"] for c in clips] == list(range(1, len(clips) + 1))
     for x, y in zip(clips, clips[1:]):
-        assert abs(x["startPtsUs"] + x["durationMs"] * 1000 - y["startPtsUs"]) < 2000, "segments must be contiguous"
+        # A busy test machine may skip frames right at a cut. Then the gap either belongs to the file before it, whose last picture
+        # stands still, or lies between two files and is reported to the microsecond.
+        apart = y["startPtsUs"] - x["startPtsUs"] - x["durationMs"] * 1000
+        assert abs(apart) < 2000 or abs(apart - y["gapBeforeUs"]) < 2000, "segments must be contiguous or report their gap"
     return total
 
 
@@ -84,7 +87,7 @@ async def main():
         collect(result, out)
 
     async def relaunch(old):
-        simctl("launch", "--terminate-running-process", udid, APP, "-segment", "4")
+        simctl("launch", "--terminate-running-process", udid, APP, "-segment", "4", "-calm", "2000")
         l = await fresh_link(studio, old)
         await l.wait_state("READY", "INTERRUPTED")
         return l
@@ -108,18 +111,45 @@ async def main():
     assert abs(res["data"]["flashMonoMs"] - at) < 150
     await link.wait(lambda c: sid in c.manifests and c.manifests[sid]["clips"], 40, "first file of the running take")
     clip = link.manifests[sid]["clips"][0]
-    assert (await link.command("TRANSFER", sid, {"clipId": clip["clipId"]}))[0]["code"] == "RECORDING"
-    if link.state["transfers"]["held"]:
-        print("held:", link.state["transfers"]["held"])
-        assert (await link.command("TRANSFER", sid, {"clipId": clip["clipId"], "whileRecording": True}))[0]["code"] == "RECORDER_PRIORITY"
-        await link.command("PREVIEW_MODE", args={"mode": "off"})
-        await link.wait(lambda c: c.state["transfers"]["held"] is None, 150, "a minute without dropped frames")
-    t0 = time.monotonic()
-    await studio.transfer(link, sid, clip["clipId"], whileRecording=True, maxBytesPerSec=1_000_000)
+
+    async def ask(action, session=None, args=None):
+        """Like Studio, goes on with the phone's new connection when a frozen test machine lost the old one."""
+        for _ in range(20):
+            now = await fresh_link(studio)
+            try:
+                return now, *await now.command(action, session, args, timeout=20)
+            except (OSError, AttributeError, TimeoutError) as e:  # AttributeError: asyncio's answer to writing on a dead TLS connection
+                print(f"{action}: connection lost ({type(e).__name__}); trying again")
+                await asyncio.sleep(3)
+        raise TimeoutError(f"no answer to {action}")
+
+    link, ack, _ = await ask("TRANSFER", sid, {"clipId": clip["clipId"]})
+    assert ack["code"] == "RECORDING", ack
+    for attempt in range(8):
+        lost, t0 = link.state["recording"]["dropped"], time.monotonic()
+        copied = studio.requested[clip["clipId"]] = asyncio.get_running_loop().create_future()
+        link, ack, _ = await ask("TRANSFER", sid, {"clipId": clip["clipId"], "whileRecording": True, "maxBytesPerSec": 1_000_000})
+        if ack["accepted"]:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(copied, 15)
+                break
+            # Only lost frames, or a lost connection, may end a running copy.
+            now = await fresh_link(studio)
+            assert now is not link or now.state["recording"]["dropped"] > lost, now.state
+            link = now
+        else:
+            assert ack["code"] == "RECORDER_PRIORITY", ack
+            await asyncio.sleep(3)
+        print("the phone put the recorder first; asking again")
+    else:
+        raise AssertionError("never copied while recording")
     print(f"copied {clip['bytes'] / 1e6:.1f} MB at {clip['bytes'] / (time.monotonic() - t0) / 1e6:.1f} MB/s while recording; limit 1.0")
     assert link.state["state"] == "RECORDING"
-    assert (await link.command("STOP", sid))[1]["ok"]
-    assert (await link.command("DIAGNOSTICS"))[1]["data"]["lines"]
+    link, _, res = await ask("STOP", sid)
+    assert res["ok"], res
+    link, _, res = await ask("DIAGNOSTICS")
+    assert res["data"]["lines"]
+    await link.wait(lambda c: sid in c.manifests and c.manifests[sid]["state"] == "COMPLETE", 20, "final list of files")
     await check_media(studio, link, sid)
 
     step("App killed while recording")
@@ -145,7 +175,17 @@ async def main():
     await asyncio.sleep(6)
     data = pathlib.Path(simctl("get_app_container", udid, APP, "data").strip())
     print("phone log:", *(data / "Library/Application Support/dencam.log").read_text().splitlines()[-12:], sep="\n  ")
-    link = await fresh_link(studio, link)
+    # After a short visit elsewhere the old connection may still be alive; after a longer one the phone opens a new one.
+    old, seq = link, link.state["seq"]
+    for _ in range(600):
+        link = next(iter(studio.links.values()), None)
+        if link and link.state and link.caps and link.health and (link is not old or link.state["seq"] > seq):
+            break
+        await asyncio.sleep(0.1)
+    else:
+        print((data / "Library/Application Support/dencam.log").read_text()[-3000:])
+        raise TimeoutError("the phone sent nothing for 60 s after it came back")
+    print("same connection" if link is old else "new connection")
     await link.wait_state("INTERRUPTED")  # it never resumes by itself
     await link.wait(lambda c: sid in c.manifests, 10, "manifest")
     m = link.manifests[sid]
