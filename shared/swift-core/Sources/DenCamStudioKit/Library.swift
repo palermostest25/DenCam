@@ -21,6 +21,8 @@ public struct SessionRecord: Codable, Sendable, Equatable, Identifiable {
     public var stopped: Date?
     public var active = false, plannedMinutes = 0
     public var masterAudio: String?
+    /// Sync flashes in milliseconds after the common start.
+    public var cues: [Double]?
     public var cameras: [SessionCamera] = []
 
     public init(id: String, name: String, started: Date) { self.id = id; self.name = name; self.started = started; folder = Self.folderName(name, started, id) }

@@ -9,11 +9,20 @@ import XCTest
 @MainActor private final class TestFacts: DeviceFacts {
     let info = DeviceInfo(model: "Test phone", osVersion: "0", appVersion: "1", simulated: true)
     var batteryPercent: Int? = 80, charging: Bool? = false, lowPower = false, cameraAllowed = true, microphoneAllowed = true
+    var beeps = 0
+    func beep() { beeps += 1 }
     func finishInBackground() -> () -> Void { {} }
 }
 
 /// The real camera controller, recorder and network client against the real Studio over TLS. Only the picture is drawn.
 final class CameraTests: XCTestCase {
+    /// Apps signed with a third-party tool may have no Keychain. The key must then survive in a file.
+    func testKeyWithoutKeychain() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "dencam-\(UUID().uuidString)/device.key")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        XCTAssertEqual(try DeviceIdentity.load(file: file).deviceId, try DeviceIdentity.load(file: file).deviceId)
+    }
+
     @MainActor private final class Rig {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dencam-\(UUID().uuidString)"), label = "DenCam camera test \(UUID().uuidString)"
         let studio: Studio, server: StudioServer, source = SyntheticSource(), defaults = UserDefaults(suiteName: "dencam-\(UUID().uuidString)")!, identity = DeviceIdentity()
@@ -44,7 +53,12 @@ final class CameraTests: XCTestCase {
         func until(_ what: String, _ seconds: Double = 20, _ done: () -> Bool) async throws {
             let end = Date() + seconds
             while !done() {
-                if Date() > end { throw ProtocolError("TIMEOUT", "\(what)\nPHONE \(phone.state) \(phone.error?.message ?? "")\n\(phone.logLines.joined(separator: "\n"))\nSTUDIO\n\(studio.logLines.joined(separator: "\n"))") }
+                if Date() > end {
+                    // XCTest may show an unrelated error for a thrown one, so print the state too.
+                    let state = "Timed out: \(what)\nPHONE \(phone.state) dropped \(phone.stats.dropped) \(phone.copyHold ?? "") \(phone.error?.message ?? "")\n\(phone.logLines.joined(separator: "\n"))\nSTUDIO \(studio.transferList.map { "\($0.state) \($0.detail)" })\n\(studio.logLines.joined(separator: "\n"))"
+                    print(state)
+                    throw ProtocolError("TIMEOUT", state)
+                }
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -189,6 +203,38 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(f.audio, 0)
         results = [await run("DELETE_VERIFIED", ["clipIds": [JSON(clip.clipId)]], sid)]
         XCTAssertNotNil(results[0]) // verified or not depends on how fast the copy was; the file rule is covered in CoreTests
+    }
+
+    @MainActor func testHdrCueAndCopyingWhileRecording() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.pair()
+        let camera = rig.camera!
+        let hdr = VideoFormat(width: 1920, height: 1080, fps: 30, codec: "hevc", bitrate: 12_000_000, dynamicRange: "hlg")
+        let format = await rig.studio.command(camera, "SET_FORMAT", hdr.json(audio: true)), short = await rig.studio.command(camera, "SET_SEGMENT", ["seconds": 5])
+        XCTAssertTrue(format.ok, format.message ?? "")
+        XCTAssertEqual(short.code, "UNSUPPORTED")
+        try await rig.until("ready again") { camera.recState == .ready }
+        rig.studio.settings.copyWhileRecording = true
+        rig.studio.settings.copyLimitMBps = 20
+        let s = await rig.studio.record("HDR", [camera])
+        XCTAssertTrue(s.cameras[0].started, s.cameras[0].startMessage)
+        try await rig.until("held at first", 10) { rig.studio.transferList.contains { $0.detail.contains("just starting") } }
+        let cue = await rig.studio.syncCue(sound: true)
+        XCTAssertTrue(cue.contains("flashed"), cue)
+        XCTAssertEqual((rig.phone.facts as! TestFacts).beeps, 1)
+        // A busy test machine may drop a frame. The phone then rightly holds the copy back for a minute.
+        try await rig.until("copied while recording", 100) { rig.studio.transferList.contains { $0.state == .verified } }
+        XCTAssertEqual(rig.phone.state, .recording)
+        XCTAssertNil(rig.phone.copyHold, "it copied, so no frame was dropped lately")
+        await rig.studio.stop()
+        let clip = rig.phone.sessions[0].clips[0], track = try await AVURLAsset(url: rig.phone.file(rig.phone.sessions[0], clip)).loadTracks(withMediaType: .video)[0]
+        XCTAssertEqual(clip.dynamicRange, "hlg")
+        let d = try await track.load(.formatDescriptions)[0]
+        XCTAssertEqual(CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String, kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+        XCTAssertEqual(CMFormatDescriptionGetExtension(d, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? Int, 10)
+        let log = await rig.studio.command(camera, "DIAGNOSTICS")
+        XCTAssertFalse(log.data["lines"].array.isEmpty)
     }
 
     @MainActor func testManualPairingShowsTheCertificateBeforeSendingTheCode() async throws {

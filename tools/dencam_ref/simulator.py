@@ -38,7 +38,7 @@ class SimCamera:
         self.format = {"width": 1920, "height": 1080, "fps": 30, "codec": "h264", "bitrate": 16_000_000, "audio": True}
         self.mode, self.flags, self.seq, self.battery = "grid", ["SIMULATED"], 0, battery
         self.answers, self.control, self.studio, self.uploads = {}, None, None, {}
-        self.rec_task, self.last_preview = None, None
+        self.rec_task, self.last_preview, self.segment_seconds, self.cues = None, None, 60, []
         self.online = asyncio.Event()
         self.online.set()
 
@@ -155,7 +155,7 @@ class SimCamera:
                             await conn.send({"type": "PREVIEW", "seq": n, "monoMs": self.mono(), "width": 640,
                                              "height": 360, "rotation": 0}, body)
                             await conn.recv()
-                        await asyncio.sleep(0.5 if self.mode != "focus" else 0.1)
+                        await asyncio.sleep({"focus": 0.1, "live": 0.04}.get(self.mode, 0.5))
                 finally:
                     conn.close()
             except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, proto.ProtocolError):
@@ -163,10 +163,11 @@ class SimCamera:
 
     # ---- reports ----------------------------------------------------------------
     def capabilities(self):
-        return {"type": "CAPABILITIES", "microphone": True, "limitations": ["Simulated camera: no real footage"],
+        return {"type": "CAPABILITIES", "microphone": True,
+                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics"], "limitations": ["Simulated camera: no real footage"],
                 "lenses": [{"id": "0", "name": "Simulated wide", "facing": "back", "minZoom": 1.0, "maxZoom": 8.0, "formats": [
                     {"width": 1920, "height": 1080, "fps": [30, 60], "codecs": ["h264", "hevc"]},
-                    {"width": 3840, "height": 2160, "fps": [30], "codecs": ["h264", "hevc"]}]}],
+                    {"width": 3840, "height": 2160, "fps": [30, 60], "codecs": ["hevc"], "dynamicRanges": ["sdr", "hlg"]}]}],
                 "controls": {"focusPoint": True, "focusLock": True, "exposureLock": True, "evMin": -2.0, "evMax": 2.0,
                              "whiteBalance": ["auto", "daylight", "incandescent"]}}
 
@@ -185,8 +186,17 @@ class SimCamera:
                 "visible": True, "sessionId": self.session, "sessionName": self.sessions[self.session]["sessionName"] if self.session else None,
                 "format": self.format, "recording": rec,
                 "preview": {"mode": self.mode, "lastFrameAgeMs": now - self.last_preview if self.last_preview else None},
-                "transfers": {"active": len(self.uploads), "unverifiedClips": len(waiting), "unverifiedBytes": sum(c["bytes"] for c in waiting)},
-                "flags": self.flags, "error": self.error, "lensId": "0", "zoom": 1.0, "rotation": 0}
+                "transfers": {"active": len(self.uploads), "unverifiedClips": len(waiting), "unverifiedBytes": sum(c["bytes"] for c in waiting),
+                              "held": self.hold()},
+                "flags": self.flags, "error": self.error, "lensId": "0", "zoom": 1.0, "rotation": 0, "segmentSeconds": self.segment_seconds}
+
+    def hold(self):
+        """Why copying during this recording has to wait, or None."""
+        if self.state not in ACTIVE:
+            return None
+        if self.state != "RECORDING" or self.mono() - self.rec["first"] < 1000:  # 10 s on real phones
+            return "The recording is just starting or ending"
+        return "The phone is hot" if "hot" in self.faults else None
 
     def health(self):
         free = shutil.disk_usage(self.dir).free
@@ -259,10 +269,23 @@ class SimCamera:
                     raise Refused("INTERRUPTED", "The recording did not complete cleanly")
                 return unclean()
             return None
-        if a in ("SET_FORMAT", "SET_ORIENTATION", "ARM", "DISARM") and busy:
+        if a in ("SET_FORMAT", "SET_SEGMENT", "SET_ORIENTATION", "ARM", "DISARM") and busy:
             raise Refused("RECORDING", "Not possible while recording")
         if a == "SET_FORMAT":
             self.format = args
+        elif a == "SET_SEGMENT":
+            if not 15 <= args["seconds"] <= 300:
+                raise Refused("BAD_REQUEST", "15 to 300 seconds")
+            self.segment_seconds = args["seconds"]
+        elif a == "SYNC_CUE":
+            if self.state == "NOT_ARMED":
+                raise Refused("NOT_ARMED", "Camera is not armed")
+
+            async def cue():
+                await asyncio.sleep(max(0, args["atMonoMs"] - self.mono()) / 1000)
+                self.cues.append((self.mono(), args.get("sound", False)))
+                return {"flashMonoMs": self.cues[-1][0]}
+            return cue()
         elif a == "ARM":
             self.state = "READY"
         elif a == "DISARM":
@@ -280,9 +303,13 @@ class SimCamera:
         elif a == "TRANSFER":
             if not any(c["clipId"] == args["clipId"] for c in self.sessions.get(sid, {}).get("clips", [])):
                 raise Refused("UNKNOWN_CLIP", "No such clip")
+            if busy and not args.get("whileRecording"):
+                raise Refused("RECORDING", "Not possible while recording")
+            if hold := self.hold():
+                raise Refused("RECORDER_PRIORITY", hold)
             if args["clipId"] not in self.uploads:
                 self.uploads[args["clipId"]] = True
-                asyncio.create_task(self._upload(sid, args["clipId"]))
+                asyncio.create_task(self._upload(sid, args["clipId"], args.get("maxBytesPerSec")))
         elif a == "CANCEL_TRANSFER":
             c = self.uploads.get(args["clipId"])
             if hasattr(c, "close"):
@@ -294,7 +321,7 @@ class SimCamera:
                         raise Refused("NOT_VERIFIED", "Clip has no verified copy")
         elif a == "DIAGNOSTICS":
             async def log():
-                return {"lines": ["simulator: no log"]}
+                return {"lines": [f"{self.name}: simulated log line"]}
             return log()
         return self.push_state()
 
@@ -340,6 +367,7 @@ class SimCamera:
             if self.mono() - begun >= self.segment * 1000:
                 self._cut(sid, begun)
                 begun = self.mono()
+                await self.push_manifests()  # as real phones do after every finished file
 
     def _cut(self, sid, begun):
         s = self.sessions[sid]
@@ -386,7 +414,7 @@ class SimCamera:
         return {"clips": len(self.sessions[sid]["clips"])}
 
     # ---- transfer ------------------------------------------------------------------
-    async def _upload(self, sid, cid):
+    async def _upload(self, sid, cid, limit=None):
         clip = next(c for c in self.sessions[sid]["clips"] if c["clipId"] == cid)
         conn = None
         try:
@@ -397,7 +425,11 @@ class SimCamera:
             with open(self.dir / sid / clip["file"], "rb") as f:
                 while m["type"] in ("UPLOAD_STATUS", "CHUNK_ACK") and m["offset"] < clip["bytes"]:
                     f.seek(m["offset"])
-                    body = f.read(proto.CHUNK)
+                    if self.state in ACTIVE:
+                        if self.hold():
+                            break
+                        await asyncio.sleep((512 << 10) / limit if limit else 0)
+                    body = f.read(512 << 10 if self.state in ACTIVE else proto.CHUNK)
                     digest = proto.sha256_hex(body)
                     if "corrupt-chunk" in self.faults:
                         self.faults.discard("corrupt-chunk")
@@ -408,7 +440,7 @@ class SimCamera:
                         self.faults.discard("drop-transfer")
                         conn.w.transport.abort()
                     m, _ = await conn.recv()
-            if m["type"] == "CHUNK_ACK" or m["type"] == "UPLOAD_STATUS":
+            if m["type"] in ("CHUNK_ACK", "UPLOAD_STATUS") and m["offset"] == clip["bytes"]:
                 await conn.send({"type": "UPLOAD_END", "clipId": cid})
                 m, _ = await conn.recv()
             if m["type"] == "VERIFIED" and m["sha256"] == clip["sha256"]:

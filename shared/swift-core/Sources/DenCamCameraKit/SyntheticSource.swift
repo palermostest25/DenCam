@@ -8,7 +8,7 @@ import DenCamCore
     public nonisolated let queue = DispatchQueue(label: "dencam.capture", qos: .userInteractive)
     public let simulated = true
     public let lenses = [
-        Lens(id: "sim-wide", name: "Simulated wide", front: false, minZoom: 1, maxZoom: 5, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"])]),
+        Lens(id: "sim-wide", name: "Simulated wide", front: false, minZoom: 1, maxZoom: 5, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1920, height: 1080, fps: [30], codecs: ["hevc"], range: "hlg"), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"])]),
         Lens(id: "sim-front", name: "Simulated front", front: true, minZoom: 1, maxZoom: 1, formats: [.init(width: 1280, height: 720, fps: [30], codecs: ["h264"])]),
     ]
     public var support: ControlSupport { var s = ControlSupport(); (s.focusPoint, s.focusLock, s.exposureLock, s.evMin, s.evMax, s.whiteBalance) = (true, true, true, -2, 2, ["auto", "daylight"]); return s }

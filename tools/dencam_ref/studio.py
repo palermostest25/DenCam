@@ -226,9 +226,9 @@ class RefStudio:
         if not fut.done():
             fut.set_result(out)
 
-    async def transfer(self, link, session, clip_id, timeout=120):
+    async def transfer(self, link, session, clip_id, timeout=120, **extra):
         self.requested[clip_id] = asyncio.get_running_loop().create_future()
-        ack, _ = await link.command("TRANSFER", session, {"clipId": clip_id})
+        ack, _ = await link.command("TRANSFER", session, {"clipId": clip_id, **extra})
         if not ack["accepted"]:
             raise proto.ProtocolError(f"TRANSFER refused: {ack}")
         return await asyncio.wait_for(self.requested[clip_id], timeout)

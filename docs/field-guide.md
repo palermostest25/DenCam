@@ -23,6 +23,7 @@ laptop power, USB cable for the headless phone, gaffer tape.
 - [ ] Studio: every camera is there with a **moving** picture. Set lens, framing, focus and exposure. Lock exposure if the lights change a lot
 - [ ] iPhone: optional Guided Access against accidental touches
 - [ ] **Check cameras** shows no "Must fix"
+- [ ] Once framed, **Setups > Save current setup**. At the next gig one click brings back names, lenses, zoom and formats. Set exposure and focus again, they depend on the light
 - [ ] Record ten seconds on all cameras, stop, wait for "verified", play the files from the SSD
 - [ ] Rekordbox: recording input and level set. This is your clean audio
 - [ ] **Dim for the stand** on each phone
@@ -32,6 +33,10 @@ laptop power, USB cable for the headless phone, gaffer tape.
 1. Start the Rekordbox recording.
 2. Press **Record all**. Count the red REC labels. "4 of 4 cameras recording" is the only confirmation that counts.
 3. A camera failed? Studio asks whether to continue without it. You can start it later from its settings.
+
+4. Optional: press **Sync cue** while all cameras see a phone or the laptop. Everything flashes white and beeps at the same moment.
+
+**Control-Option-Shift-R** (Windows: Ctrl+Alt+Shift+R) starts all cameras while Rekordbox is in front, with **S** it asks to stop them. Turn this on in Settings.
 
 ## During the set
 
@@ -49,6 +54,6 @@ laptop power, USB cable for the headless phone, gaffer tape.
 
 ## At home
 
-1. In **Sessions** import the DJ recording, then **Line up angles**. `session.json` in the session folder then holds the offset of every camera.
+1. In **Sessions** import the DJ recording, then **Line up angles**, then **Export for editing**. This makes a timeline for DaVinci Resolve, a multicam clip for Final Cut Pro and a sequence for Premiere Pro.
 2. Play the first, a middle and the last file of every camera.
 3. Make a second copy of the SSD folder. Only then use **Delete verified from phone**.

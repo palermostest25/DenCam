@@ -11,6 +11,8 @@ struct MainView: View {
     @Environment(Studio.self) private var studio
     @State private var tab: Tab? = .cameras
     @State private var prompter = Prompter()
+    @State private var viaShortcut = false
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         let open = studio.transfers.values.filter { ![.verified, .paused].contains($0.state) }.count
@@ -30,6 +32,10 @@ struct MainView: View {
         .toolbarBackground(Ink.base, for: .windowToolbar)
         .environment(prompter)
         .sheet(item: $prompter.current) { PromptSheet(prompt: $0).environment(prompter) }
+        .overlay { if let at = studio.cueAt { CueOverlay(at: at) } }
+        .onChange(of: model.shortcut?.count) { viaShortcut = true; tab = .cameras }
+        // Studio stays behind Rekordbox unless it needs an answer.
+        .onChange(of: prompter.current?.id) { _, id in if viaShortcut, id != nil { NSApp.activate(); viaShortcut = false } }
     }
 }
 
@@ -40,6 +46,10 @@ struct CamerasView: View {
     @State private var pairing = false
     @State private var busy = false
     @State private var name = ""
+    @State private var handled = 0
+    @State private var naming = false
+    @State private var setupName = ""
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in content(Clock.now) }
@@ -47,6 +57,31 @@ struct CamerasView: View {
             .navigationTitle("Cameras")
             .sheet(isPresented: $pairing) { PairSheet() }
             .onAppear { name = studio.settings.lastSessionName }
+            .onChange(of: model.shortcut?.count, initial: true) { _, n in
+                guard let s = model.shortcut, let n, n > handled else { return }
+                handled = n
+                if (s.which == .record) == (studio.activeSession == nil) { run { await recordOrStop() } }
+            }
+            .alert("Save this setup", isPresented: $naming) {
+                TextField("Name", text: $setupName)
+                Button("Save") { let n = setupName.trimmingCharacters(in: .whitespaces); if !n.isEmpty { studio.saveSetup(n) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Keeps lens, zoom, format and audio of every connected camera, for example under the name of the venue.") }
+    }
+
+    private var setups: some View {
+        Menu("Setups") {
+            ForEach(studio.settings.setups) { s in Button("Apply \(s.name)") { run { await prompter.tell("Setup \(s.name)", await studio.apply(s)) } } }
+            if !studio.settings.setups.isEmpty { Divider() }
+            Button("Save current setup") { setupName = name; naming = true }.disabled(!studio.cameras.contains { $0.state != nil })
+            if !studio.settings.setups.isEmpty { Menu("Delete") { ForEach(studio.settings.setups) { s in Button(s.name) { studio.settings.setups.removeAll { $0.name == s.name } } } } }
+        }.fixedSize().disabled(busy || studio.recordingNow).help("Lens, zoom and format of every camera, saved for next time")
+    }
+
+    private func cue() async {
+        guard await prompter.ask("Show the sync cue?", "All armed phones and this screen count down for four seconds, then flash white together\(studio.settings.cueSound ? " with a short tone" : ""). Do it once after Record all and before the set, with the phones or this screen in view of the cameras.", action: "Start countdown") else { return }
+        let r = await studio.syncCue(sound: studio.settings.cueSound)
+        await prompter.tell("Sync cue", r + (studio.activeSession == nil ? "\n\nNothing was recording, so this was only a rehearsal." : "\n\nThe moment is marked in the editor files of this session."))
     }
 
     @ViewBuilder private func content(_ now: Int64) -> some View {
@@ -99,6 +134,10 @@ struct CamerasView: View {
             HStack(spacing: 20) {
                 Button { Task { await studio.pickDestination(prompter) } } label: { Text(studio.destinationText).lineLimit(1).truncationMode(.middle) }.buttonStyle(.link)
                 Text(verbatim: LocalAddress.all().first.map { "\($0.interface): \($0.ip):\(String(studio.port))" } ?? "No network. Join the camera Wi-Fi.").foregroundStyle(Ink.muted).fixedSize()
+                Spacer(minLength: 0)
+                if studio.settings.obs.enabled { ObsMenu() }
+                setups
+                Button("Sync cue") { run { await cue() } }.disabled(busy || studio.cueCameras.isEmpty).accessibilityIdentifier("SyncCue")
             }.font(.callout)
             if let p = studio.serverProblem { Text(p).font(.callout).foregroundStyle(Ink.rec) }
         }

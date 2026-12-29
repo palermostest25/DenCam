@@ -62,7 +62,7 @@ static class PairDialog
             else Renew();
         };
         timer.Start();
-        await dialog.ShowAsync();
+        await Ui.Show(dialog);
         timer.Stop();
         core.Pairing.Withdraw();
     }

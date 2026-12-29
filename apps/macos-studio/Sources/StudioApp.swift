@@ -12,6 +12,38 @@ let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? S
     @ObservationIgnored private var server: StudioServer?
     @ObservationIgnored private let sleep = SleepGuard()
     @ObservationIgnored private let notifier = Notifier()
+    let obs = ObsLink()
+    @ObservationIgnored private(set) var feed: PictureFeed?
+    @ObservationIgnored let hotkeys = Hotkeys()
+    /// Last global shortcut, with a counter so that pressing the same one twice is noticed.
+    private(set) var shortcut: (which: Shortcut, count: Int)?
+    /// Whether this Studio already told OBS to record for the running session.
+    @ObservationIgnored private var obsRolling = false
+
+    var obsText: String {
+        switch obs.state {
+        case .off: "OBS off"
+        case .connecting: "OBS: connecting"
+        case .connected: obs.streaming ? (obs.recording ? "OBS: live and recording" : "OBS: live") : obs.recording ? "OBS: recording" : "OBS: connected"
+        case .failed(let why): why
+        }
+    }
+
+    func applyObs() {
+        guard let s = studio else { return }
+        let o = s.settings.obs
+        if o.enabled { obs.connect(host: o.host.trimmingCharacters(in: .whitespaces), port: o.port, password: ObsPassword.load()) } else { obs.disconnect() }
+        s.settings.pictureFeed ? feed?.start() : feed?.stop()
+    }
+
+    /// OBS follows the cameras, never the other way round, and a failing OBS only raises an alert.
+    private func followSession(_ s: Studio) {
+        let rolling = s.activeSession?.cameras.contains { $0.started } ?? false
+        guard rolling != obsRolling else { return }
+        obsRolling = rolling
+        guard s.settings.obs.enabled, s.settings.obs.followRecording else { return }
+        Task { let r = await obs.record(rolling); s.log("OBS recording \(rolling ? "start" : "stop"): \(r.ok ? "done" : r.message ?? r.code ?? "failed")") }
+    }
 
     init() { start() }
 
@@ -28,19 +60,34 @@ let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? S
             }
             studio = s
             problem = nil
-            s.alerts.notify = { [notifier, weak s] a in notifier.show(a, sound: s?.settings.alertSound ?? true) }
+            s.alerts.notify = { [notifier, weak s] a in
+                if a.severity < .critical, s?.settings.muteWarnings == true { return }
+                notifier.show(a, sound: s?.settings.alertSound ?? true)
+            }
+            s.hostConditions = { [weak s, obs] in
+                guard let s else { return [] }
+                var list = s.recordingNow || s.cameras.contains(where: \.armed) ? Power.conditions() : []
+                if s.settings.obs.enabled, s.settings.obs.followRecording, s.recordingNow, obs.state != .connected || !obs.recording { list.append(.init("obs", "OBS", .warning, "OBS is not recording. The cameras are not affected.")) }
+                return list
+            }
+            obs.log = { [weak s] in s?.log($0) }
+            feed = PictureFeed(studio: s)
+            obsRolling = s.activeSession != nil
+            applyObs()
+            hotkeys.pressed = { [weak self] w in guard let self else { return }; self.shortcut = (w, (self.shortcut?.count ?? 0) + 1) }
+            hotkeys.set(s.settings.shortcuts)
             s.startTicking()
             server = StudioServer(studio: s, identity: identity)
             server?.start()
             notifier.ask(quiet: profile != nil)
-            Task { while !Task.isCancelled { sleep.set(s.working); try? await Task.sleep(for: .seconds(1)) } }
+            Task { while !Task.isCancelled { sleep.set(s.working); followSession(s); try? await Task.sleep(for: .seconds(1)) } }
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { s.log("Mac woke up; refreshing camera connections"); s.dropConnections() }
             }
         } catch { problem = error.localizedDescription }
     }
 
-    func stop() { server?.stop(); studio?.shutDown(); sleep.set(false) }
+    func stop() { hotkeys.set(false); obs.disconnect(); feed?.stop(); server?.stop(); studio?.shutDown(); sleep.set(false) }
 }
 
 /// Keeps the Mac and its network awake only while a show or a copy needs it.
@@ -95,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var body: some Scene {
         Window("DenCam Studio", id: "main") {
             Group {
-                if let s = model.studio { MainView().environment(s) }
+                if let s = model.studio { MainView().environment(s).environment(model) }
                 else {
                     VStack(spacing: 14) {
                         Text("Studio could not open its identity").font(.title2.weight(.semibold))
@@ -111,5 +158,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         .defaultSize(width: 1320, height: 860)
         .commands { CommandGroup(replacing: .newItem) {} }
+        WindowGroup("Framing", id: "framing", for: String.self) { $id in
+            if let s = model.studio, let id { FramingWindow(deviceId: id).environment(s).preferredColorScheme(.dark) }
+        }
+        .defaultSize(width: 960, height: 540)
+        .restorationBehavior(.disabled)
     }
 }

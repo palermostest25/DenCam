@@ -24,6 +24,7 @@ jobs:
           mkdir out
           for d in android macos ios windows; do cp in/$d/* out/; done
           ls out/*.apk out/*.dmg out/*.ipa out/*-setup.exe > /dev/null
+          python3 tools/make_ios_source.py out/*-ios-unsigned.ipa > out/ios-source.json
           (cd out && sha256sum * > SHA256SUMS)
           awk -v v="## $(cat VERSION)" '$0 ~ "^" v {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" out/* --title "DenCam $(cat VERSION)" --notes-file notes.md

@@ -14,6 +14,38 @@ public partial class App : Application
     public static SleepGuard Sleep { get; } = new();
     public static string Version { get; } = typeof(App).Assembly.GetName().Version!.ToString(3);
     static DnsSd? advert;
+    public static ObsLink Obs { get; } = new();
+    public static PictureFeed Feed { get; private set; } = null!;
+    static bool obsRolling;
+
+    public static string ObsText => Obs.State switch
+    {
+        ObsState.Off => "OBS off", ObsState.Connecting => "OBS: connecting", ObsState.Failed => Obs.Problem,
+        _ => Obs.Streaming ? Obs.Recording ? "OBS: live and recording" : "OBS: live" : Obs.Recording ? "OBS: recording" : "OBS: connected",
+    };
+
+    public static void ApplyObs()
+    {
+        var o = Core.Settings.Obs;
+        if (o.Enabled) Obs.Connect(o.Host.Trim(), o.Port, Core.ObsPassword); else Obs.Disconnect();
+        if (Core.Settings.PictureFeed) Feed.Start(); else Feed.Stop();
+    }
+
+    /// <summary>OBS follows the cameras, never the other way round, and a failing OBS only raises an alert.</summary>
+    public static void FollowSession()
+    {
+        var rolling = Core.Sessions.Active?.Cameras.Any(c => c.Started) == true;
+        if (rolling == obsRolling) return;
+        obsRolling = rolling;
+        if (Core.Settings.Obs is not { Enabled: true, FollowRecording: true }) return;
+        _ = Task.Run(async () => { var r = await Obs.RecordAsync(rolling); Core.Log($"OBS recording {(rolling ? "start" : "stop")}: {(r.Ok ? "done" : r.Message ?? r.Code ?? "failed")}"); });
+    }
+
+    static IEnumerable<(string, string, Severity, string)> HostConditions()
+    {
+        foreach (var c in Core.RecordingNow || Core.Cameras.Any(c => c.Armed) ? Power.Conditions() : []) yield return c;
+        if (Core.Settings.Obs is { Enabled: true, FollowRecording: true } && Core.RecordingNow && !Obs.Recording) yield return ("obs", "OBS", Severity.Warning, "OBS is not recording. The cameras are not affected.");
+    }
 
     public App()
     {
@@ -34,7 +66,12 @@ public partial class App : Application
         if (!first) { Exit(); return; }
         setupGuard = new Mutex(false, "DenCamStudioSetupGuard"); // the installer refuses to run while Studio is open
         Core = new(data, new Dpapi());
+        Core.HostConditions = HostConditions;
+        Obs.Log = Core.Log;
+        Feed = new(Core);
+        obsRolling = Core.Sessions.Active != null;
         Core.Start();
+        ApplyObs();
         Advertise();
         Window = new MainWindow();
         Notifier.Attach(Core, DispatcherQueue.GetForCurrentThread());
@@ -50,6 +87,8 @@ public partial class App : Application
     public static async Task Shutdown()
     {
         advert?.Dispose();
+        Obs.Dispose();
+        Feed.Dispose();
         Sleep.Release();
         await Core.DisposeAsync();
         single?.Dispose();

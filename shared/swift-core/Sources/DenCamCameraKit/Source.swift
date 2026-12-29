@@ -5,20 +5,20 @@ import DenCamCore
 import Vision
 
 public struct Lens: Sendable, Equatable, Identifiable {
-    public struct Format: Sendable, Equatable { public let width: Int, height: Int, fps: [Int], codecs: [String]
-        public init(width: Int, height: Int, fps: [Int], codecs: [String]) { self.width = width; self.height = height; self.fps = fps; self.codecs = codecs }
+    public struct Format: Sendable, Equatable { public let width: Int, height: Int, fps: [Int], codecs: [String], range: String?
+        public init(width: Int, height: Int, fps: [Int], codecs: [String], range: String? = nil) { self.width = width; self.height = height; self.fps = fps; self.codecs = codecs; self.range = range }
     }
     public let id: String, name: String, front: Bool, minZoom: Double, maxZoom: Double, formats: [Format]
     public init(id: String, name: String, front: Bool, minZoom: Double, maxZoom: Double, formats: [Format]) { self.id = id; self.name = name; self.front = front; self.minZoom = minZoom; self.maxZoom = maxZoom; self.formats = formats }
 
-    public func supports(_ f: VideoFormat) -> Bool { options.contains { ($0.width, $0.height, $0.fps, $0.codec) == (f.width, f.height, f.fps, f.codec) } }
+    public func supports(_ f: VideoFormat) -> Bool { options.contains { $0.same(as: f) } }
     /// Every usable combination. H.264 above 4K30 exceeds what phones encode reliably, so it is never offered.
     public var options: [VideoFormat] {
-        formats.flatMap { f in f.fps.flatMap { r in f.codecs.filter { !($0 == "h264" && f.height >= 2160 && r > 30) }.map { VideoFormat(width: f.width, height: f.height, fps: r, codec: $0, bitrate: VideoFormat.bitrate(width: f.width, height: f.height, fps: r, codec: $0)) } } }
+        formats.flatMap { f in f.fps.flatMap { r in f.codecs.filter { !($0 == "h264" && f.height >= 2160 && r > 30) }.map { VideoFormat(width: f.width, height: f.height, fps: r, codec: $0, bitrate: VideoFormat.bitrate(width: f.width, height: f.height, fps: r, codec: $0), dynamicRange: f.range) } } }
     }
     var json: JSON {
         ["id": JSON(id), "name": JSON(name), "facing": front ? "front" : "back", "minZoom": JSON(minZoom), "maxZoom": JSON(maxZoom),
-         "formats": .array(formats.map { ["width": JSON($0.width), "height": JSON($0.height), "fps": .array($0.fps.map { JSON($0) }), "codecs": .array($0.codecs.map { JSON($0) })] })]
+         "formats": .array(formats.map { ["width": JSON($0.width), "height": JSON($0.height), "fps": .array($0.fps.map { JSON($0) }), "codecs": .array($0.codecs.map { JSON($0) }), "dynamicRanges": [JSON($0.range ?? "sdr")]] })]
     }
 }
 
@@ -100,11 +100,11 @@ public final class CodeReader: @unchecked Sendable {
         if take { busy = true; last = pts }
         lock.unlock()
         guard take else { return }
-        nonisolated(unsafe) let image = CMSampleBufferGetImageBuffer(sample)
+        nonisolated(unsafe) let image = CMSampleBufferGetImageBuffer(sample).map { CIImage(cvPixelBuffer: $0) } // also reads 10-bit pictures
         queue.async { [self] in
             let request = VNDetectBarcodesRequest()
             request.symbologies = [.qr]
-            if let image { try? VNImageRequestHandler(cvPixelBuffer: image).perform([request]) }
+            if let image { try? VNImageRequestHandler(ciImage: image).perform([request]) }
             lock.lock(); busy = false; lock.unlock()
             for text in (request.results ?? []).compactMap(\.payloadStringValue) { found?(text) }
         }

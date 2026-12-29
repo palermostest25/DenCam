@@ -14,13 +14,13 @@ data class Clip(
     val clipId: String, val seq: Int, val file: String, val bytes: Long, val sha256: String,
     val startPtsUs: Long, val startMonoMs: Long, val durationMs: Long,
     val width: Int, val height: Int, val fps: Int, val codec: String, val rotation: Int,
-    val frames: Long, val gapBeforeUs: Long, val audioCodec: String?, val recovered: Boolean,
+    val frames: Long, val gapBeforeUs: Long, val audioCodec: String?, val recovered: Boolean, val dynamicRange: String? = null,
 ) {
     fun json() = json(
         "clipId" to clipId, "seq" to seq, "file" to file, "bytes" to bytes, "sha256" to sha256, "startPtsUs" to startPtsUs,
         "startMonoMs" to startMonoMs, "durationMs" to durationMs, "width" to width, "height" to height, "fps" to fps,
         "codec" to codec, "rotation" to rotation, "frames" to frames, "gapBeforeUs" to gapBeforeUs,
-        "audioCodec" to audioCodec, "recovered" to recovered,
+        "audioCodec" to audioCodec, "recovered" to recovered, "dynamicRange" to (dynamicRange ?: "sdr"),
     )
 
     companion object {
@@ -29,6 +29,7 @@ data class Clip(
             o.long("startPtsUs")!!, o.long("startMonoMs")!!, o.long("durationMs")!!,
             o.long("width")!!.toInt(), o.long("height")!!.toInt(), o.long("fps")!!.toInt(), o.str("codec")!!,
             o.long("rotation")!!.toInt(), o.long("frames")!!, o.long("gapBeforeUs")!!, o.str("audioCodec"), o.bool("recovered") ?: false,
+            o.str("dynamicRange")?.takeIf { it != "sdr" },
         )
     }
 }
@@ -180,7 +181,7 @@ class SessionStore(private val root: File, private val probe: (File) -> Probe?) 
             log(json("e" to "CLIP", "clip" to Clip(
                 UUID.randomUUID().toString(), seq, finalName, target.length(), sha256(target), start,
                 (s.firstSampleMonoMs ?: 0) + start / 1000, found.durationMs, found.width, found.height, s.format.fps, s.format.codec,
-                found.rotation, found.frames, 0, found.audioCodec, recovered = true,
+                found.rotation, found.frames, 0, found.audioCodec, recovered = true, s.format.dynamicRange,
             ).json()))
         }
         if (s.state.busy) log(json("e" to "STATE", "state" to RecState.INTERRUPTED))

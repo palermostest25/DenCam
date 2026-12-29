@@ -25,7 +25,12 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     var microphoneAllowed: Bool { get }
     /// Time to finish writing after the app left the screen. Returns a function that gives it back.
     func finishInBackground() -> () -> Void
+    /// A short tone for the sync cue.
+    func beep()
 }
+
+/// Countdown to the sync flash, shown over whatever screen is open.
+public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; public var flash = false }
 
 /// The single owner of camera, recorder and session state. The network layer only delivers commands and carries reports;
 /// losing it changes nothing here. Same behaviour as the Android CameraController.
@@ -45,6 +50,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     public private(set) var studio: PairedStudio?
     public private(set) var logLines: [String] = []
     public private(set) var lastFrameMs: Int64 = 0
+    public private(set) var cue: Cue?
     public let client: StudioClient
     @ObservationIgnored public let source: CaptureSource
     @ObservationIgnored public let facts: DeviceFacts
@@ -73,6 +79,9 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     @ObservationIgnored private var rate: Int64 = 0
     @ObservationIgnored private var rateMark: (at: Int64, bytes: Int64) = (0, 0)
     @ObservationIgnored private var warned: Set<String> = []
+    /// Last dropped frame or stall of this take. Copying and previews step back for a minute.
+    @ObservationIgnored private var troubleAt: Int64?
+    @ObservationIgnored private var seenDropped: Int64 = 0
     @ObservationIgnored private var answers: [String: [JSON]] = [:]
     @ObservationIgnored private var answerOrder: [String] = []
     @ObservationIgnored private var ticks = 0
@@ -168,7 +177,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         guard !state.busy else { return }
         var s = settings
         change(&s)
-        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio)
+        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.segmentSeconds != settings.segmentSeconds)
         settings = s
         save(s, "settings")
         if reopen { Task { await openPipeline(); client.send(capabilities()) } }
@@ -326,7 +335,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
             case .closed(let c):
                 let first = store[s.id]?.firstSampleMonoMs ?? 0
                 try store.publish(s.id, partial: c.partial, Clip(seq: c.seq, startPtsUs: c.startPtsUs, startMonoMs: first + c.startPtsUs / 1000, durationMs: c.durationMs, width: s.format.width, height: s.format.height,
-                                                                 fps: s.format.fps, codec: s.format.codec, rotation: s.rotation, frames: c.frames, gapBeforeUs: c.gapBeforeUs, audioCodec: c.hasAudio ? "aac" : nil))
+                                                                 fps: s.format.fps, codec: s.format.codec, rotation: s.rotation, frames: c.frames, gapBeforeUs: c.gapBeforeUs, audioCodec: c.hasAudio ? "aac" : nil, dynamicRange: s.format.dynamicRange))
                 tell(.segments)
             case .audioLost: tell(.audioLost)
             case .failed(let code, let message): tell(.failed(code, message))
@@ -374,6 +383,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         interruption = nil
         error = nil
         warned = []
+        (troubleAt, seenDropped) = (nil, 0)
         let first = Signal<Int64>()
         firstFrame = first
         ended = Signal<Bool>()
@@ -451,6 +461,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
             let idle = now - Mono.ms(s.lastPts)
             if idle > 3000, warned.insert("STALL").inserted { event(critical: true, "CAPTURE_STALLED", "No new video for \(idle / 1000) s") }
             if idle < 1000 { warned.remove("STALL") }
+            if idle > 1000 || s.dropped > seenDropped { troubleAt = now }
+            seenDropped = s.dropped
             if idle > 10_000 { interrupt(Issue("CAPTURE_STALLED", "The camera stopped delivering video")) }
             if free() < Self.hardReserve { interrupt(Issue("STORAGE_FULL", "Phone storage is full. Everything recorded so far was finalised.")) }
             if now - rateMark.at >= 5000 { rate = rateMark.at == 0 ? 0 : (s.bytes - rateMark.bytes) * 1000 / (now - rateMark.at); rateMark = (now, s.bytes) }
@@ -548,8 +560,20 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         let last = latestFrame.value
         return ["type": "STATE", "seq": JSON(seq), "monoMs": JSON(now), "state": JSON(state.rawValue), "armed": JSON(armed), "visible": JSON(visible), "sessionId": JSON(showing?.id), "sessionName": JSON(showing?.name),
                 "format": settings.format.json(audio: settings.audio), "recording": recording, "preview": ["mode": JSON(previewMode), "lastFrameAgeMs": last > 0 ? JSON(max(0, now - last)) : .null],
-                "transfers": ["active": JSON(client.uploads.count), "unverifiedClips": JSON(waiting.count), "unverifiedBytes": JSON(waiting.reduce(0) { $0 + $1.bytes })],
-                "flags": .array(flags), "error": error.map { ["code": JSON($0.code), "message": JSON($0.message)] } ?? .null, "lensId": JSON(lens?.id), "zoom": JSON(controls.zoom), "rotation": JSON(rotation)]
+                "transfers": ["active": JSON(client.uploads.count), "unverifiedClips": JSON(waiting.count), "unverifiedBytes": JSON(waiting.reduce(0) { $0 + $1.bytes }), "held": JSON(copyHold)],
+                "flags": .array(flags), "error": error.map { ["code": JSON($0.code), "message": JSON($0.message)] } ?? .null, "lensId": JSON(lens?.id), "zoom": JSON(controls.zoom), "rotation": JSON(rotation), "segmentSeconds": JSON(Int(settings.segmentSeconds))]
+    }
+
+    public var isRecording: Bool { state == .recording }
+
+    /// Copying during a recording is a favour to the operator. The recorder decides whether there is room for it.
+    public var copyHold: String? {
+        guard state.busy else { return nil }
+        guard state == .recording, elapsedMs >= 10_000 else { return "The recording is just starting or ending" }
+        if ["serious", "critical"].contains(Self.thermal) { return "The phone is hot" }
+        if let p = facts.batteryPercent, p < 20, facts.charging != true { return "The battery is low" }
+        if let t = troubleAt, Mono.now - t < 60_000 { return "Frames were dropped a moment ago" }
+        return nil
     }
 
     private func health() -> JSON {
@@ -566,6 +590,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         var limits: [JSON] = ["iOS stops the camera when DenCam leaves the screen or the phone locks"]
         if source.simulated { limits.insert("Simulated camera: no real footage", at: 0) }
         return ["type": "CAPABILITIES", "lenses": .array(source.lenses.map(\.json)), "microphone": true, "limitations": .array(limits),
+                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics"],
                 "controls": ["focusPoint": JSON(c.focusPoint), "focusLock": JSON(c.focusLock), "exposureLock": JSON(c.exposureLock), "evMin": JSON(c.evMin), "evMax": JSON(c.evMax), "whiteBalance": .array(c.whiteBalance.map { JSON($0) })]]
     }
 
@@ -573,7 +598,6 @@ public struct CameraSettings: Codable, Equatable, Sendable {
 
     public var cameraName: String { settings.name }
     public var pictureRotation: Int { rotation }
-    public var mayTransfer: Bool { !state.busy }
     public func log(_ line: String) {
         logLines.append("\(Date().formatted(date: .omitted, time: .standard)) \(line)")
         if logLines.count > 300 { logLines.removeFirst() }
@@ -702,13 +726,27 @@ public struct CameraSettings: Codable, Equatable, Sendable {
                 return ["clips": JSON(s.clips.count)]
             }
         case "PREVIEW_MODE":
-            guard let mode = args["mode"].string, ["off", "grid", "focus"].contains(mode) else { throw bad("Preview mode") }
+            guard let mode = args["mode"].string, ["off", "grid", "focus", "live"].contains(mode) else { throw bad("Preview mode") }
             return later { [self] in previewMode = mode; applyPreviewMode(); return .null }
         case "LIST_CLIPS": return later { [self] in sendManifests(); return .null }
         case "TRANSFER":
             guard let sid, let clip = store[sid]?.present.first(where: { $0.clipId == args["clipId"].string }) else { throw Refusal("UNKNOWN_CLIP", "The clip is not on this phone") }
-            if state.busy { throw Refusal("RECORDING", "Recording has priority") }
-            return later { [self] in client.upload(session: sid, clip: clip, file: store.file(sid, clip)); return .null }
+            if state.busy, args["whileRecording"].bool != true { throw Refusal("RECORDING", "Recording has priority") }
+            if let copyHold { throw Refusal("RECORDER_PRIORITY", copyHold) }
+            let limit = min(max(args["maxBytesPerSec"].int ?? 3_000_000, 250_000), 50_000_000)
+            return later { [self] in client.upload(session: sid, clip: clip, file: store.file(sid, clip), limit: limit); return .null }
+        case "SYNC_CUE":
+            guard armed, visible else { throw Refusal("NOT_ARMED", "DenCam is not armed and on screen") }
+            guard cue == nil else { throw Refusal("BUSY", "A sync cue is already running") }
+            guard let at = args["atMonoMs"].int, (0...15_000).contains(at - Mono.now) else { throw bad("Cue time") }
+            let sound = args["sound"].bool ?? false
+            cue = Cue(at: at, sound: sound)
+            return later { [self] in ["flashMonoMs": JSON(await flash(at, sound))] }
+        case "SET_SEGMENT":
+            try idle()
+            guard let n = args["seconds"].int, (15...300).contains(n) else { throw bad("Files can be 15 to 300 seconds long") }
+            return later { [self] in try await change { $0.segmentSeconds = Double(n) }; return .null }
+        case "DIAGNOSTICS": return later { [self] in ["lines": .array(logLines.suffix(200).map { JSON($0) })] }
         case "CANCEL_TRANSFER": return later { [self] in if let id = args["clipId"].string { client.cancelUpload(id) }; return .null }
         case "DELETE_VERIFIED":
             let ids = Set(args["clipIds"].array.compactMap(\.string))
@@ -721,7 +759,7 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     private func change(_ edit: (inout CameraSettings) -> Void) async throws {
         var s = settings
         edit(&s)
-        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio)
+        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.segmentSeconds != settings.segmentSeconds)
         settings = s
         save(s, "settings")
         if reopen {
@@ -731,11 +769,22 @@ public struct CameraSettings: Codable, Equatable, Sendable {
         publish()
     }
 
+    /// Returns when the screen really turned white.
+    private func flash(_ at: Int64, _ sound: Bool) async -> Int64 {
+        try? await Task.sleep(for: .milliseconds(max(0, at - Mono.now)), tolerance: .zero)
+        cue?.flash = true
+        let shown = Mono.now
+        if sound { facts.beep() }
+        Task { try? await Task.sleep(for: .milliseconds(200)); cue = nil }
+        return shown
+    }
+
     private func applyPreviewMode() {
-        // On a hot phone previews slow down first; the recorder always comes first.
-        let hot = Self.thermal == "serious" || Self.thermal == "critical"
+        // On a hot or struggling phone previews slow down first; the recorder always comes first.
+        let hot = ["serious", "critical"].contains(Self.thermal) || state == .recording && troubleAt.map { Mono.now - $0 < 60_000 } == true
         switch previewMode {
         case "off": previews.configure(intervalMs: 0, width: 480)
+        case "live": previews.configure(intervalMs: hot ? 200 : 40, width: hot ? 640 : 1280)
         case "focus": previews.configure(intervalMs: hot ? 500 : 100, width: hot ? 640 : 960)
         default: previews.configure(intervalMs: hot ? 1000 : 400, width: 480)
         }

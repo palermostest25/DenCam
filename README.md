@@ -23,11 +23,21 @@ your drive afterwards. Everything stays on your own Wi-Fi: no cloud, account or 
 
 Downloads are on the [releases page](https://github.com/palermostest25/DenCam/releases/latest).
 
+## What it does
+
+- Live grid of all angles, a large framing window per camera, one check of every phone before you start
+- Start and stop together, with global shortcuts while Rekordbox is in front, or with the volume keys of an Android phone
+- 1080p and 4K, H.264 and HEVC, HDR and Apple Log where the phone supports it. Saved setups for a whole stage
+- Sync cue, automatic alignment with your DJ recording, timelines for DaVinci Resolve, Final Cut Pro and Premiere Pro
+- Verified copies to your drive after the set, or gently during it
+- OBS: starts together with the cameras and gets their pictures for a live stream
+
 ## What you can rely on
 
 - A lost Wi-Fi connection, a closed laptop or a crashed Studio does not stop a recording.
 - Footage is written in one-minute files that each play on their own. A crash costs at most the current file.
 - "REC" is shown only after the phone has written real frames, and goes stale when a phone goes silent.
+- Copies, OBS, shortcuts and exports are extras. If one fails, the recording does not notice.
 - A copy counts as verified only after its checksum matches on the drive. Nothing is deleted from a phone unless you ask, and then only verified files.
 
 What it does not do is in [Limitations](docs/limitations.md).

@@ -1,6 +1,7 @@
 #if canImport(AVFoundation)
 import AVFoundation
 import DenCamCore
+import VideoToolbox
 
 public struct ClosedSegment: Sendable {
     public let seq: Int, partial: URL, startPtsUs: Int64, durationMs: Int64, frames: Int64, gapBeforeUs: Int64, hasAudio: Bool
@@ -193,11 +194,14 @@ public final class SegmentRecorder: @unchecked Sendable {
         let writer = try AVAssetWriter(url: url, fileType: .mp4)
         var compression: [String: Any] = [AVVideoAverageBitRateKey: format.bitrate, AVVideoExpectedSourceFrameRateKey: format.fps, AVVideoMaxKeyFrameIntervalDurationKey: 1, AVVideoAllowFrameReorderingKey: false]
         if format.codec == "h264" { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
-        let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: format.codec == "hevc" ? AVVideoCodecType.hevc : .h264, AVVideoWidthKey: format.width, AVVideoHeightKey: format.height,
-            AVVideoCompressionPropertiesKey: compression,
-            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
-        ])
+        if format.dynamicRange != nil { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel }
+        var output: [String: Any] = [AVVideoCodecKey: format.codec == "hevc" ? AVVideoCodecType.hevc : .h264, AVVideoWidthKey: format.width, AVVideoHeightKey: format.height, AVVideoCompressionPropertiesKey: compression]
+        switch format.dynamicRange {
+        case nil: output[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]
+        case "hlg": output[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020]
+        default: break // Log has no standard label; the camera's own description of each frame is kept
+        }
+        let video = AVAssetWriterInput(mediaType: .video, outputSettings: output)
         video.expectsMediaDataInRealTime = true
         video.transform = CGAffineTransform(rotationAngle: Double(rotation) * .pi / 180)
         guard writer.canAdd(video) else { throw ProtocolError("RECORDER_ERROR", "This device cannot encode \(format.label)") }

@@ -96,6 +96,25 @@ async def main():
     print("short touch ignored, two-second hold stopped it")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
+    print("== Volume keys: off by default, then a two-second hold starts and stops")
+    await do(tab, "Setup")
+    for _ in range(6):
+        if "Volume keys" in await do(screen):
+            break
+        adb("shell", "input", "swipe", "360", "1100", "360", "500", "300")
+    xml = await do(screen)
+    y0, y1 = map(int, re.search(r'text="Volume keys"[^>]*?bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"', xml).groups())
+    adb("shell", "input", "tap", "640", str(y1 + 55))
+    await do(shot, "5a-volume-setting")
+    key = lambda name: adb("shell", "input", "keyevent", "--duration", "2600", name)  # noqa: E731
+    await link.wait_state("READY")
+    await do(key, "KEYCODE_VOLUME_UP")
+    await link.wait_state("RECORDING")
+    await asyncio.sleep(3)
+    await do(key, "KEYCODE_VOLUME_DOWN")
+    await link.wait_state("COMPLETE")
+    print("started and stopped without the screen")
+
     print("== Export with manifest")
     await do(tab, "Recordings")
     await do(tap, "Export to Downloads")

@@ -50,7 +50,9 @@ class StudioClient(context: Context, private val scope: CoroutineScope, private 
         fun onConnected()
         fun onFrame(frame: Frame)
         fun onHostsLearned(hosts: List<String>, port: Int)
-        fun mayTransfer(): Boolean
+        val isRecording: Boolean
+        /** Why a copy has to wait for the recorder, or null. */
+        val copyHold: String?
         fun onVerified(sessionId: String, clipId: String)
         fun log(line: String)
     }
@@ -190,11 +192,12 @@ class StudioClient(context: Context, private val scope: CoroutineScope, private 
 
     // ---- transfers ---------------------------------------------------------------
 
-    fun upload(sessionId: String, clip: Clip, file: File) {
+    /** [limit] in bytes per second applies while a recording runs. */
+    fun upload(sessionId: String, clip: Clip, file: File, limit: Long) {
         uploadJobs.computeIfAbsent(clip.clipId) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    send(sessionId, clip, file)
+                    send(sessionId, clip, file, limit)
                 } catch (e: Exception) {
                     events.log("Transfer of ${clip.file} paused: ${e.message}")
                 } finally {
@@ -210,7 +213,7 @@ class StudioClient(context: Context, private val scope: CoroutineScope, private 
         uploadJobs[clipId]?.cancel()
     }
 
-    private suspend fun send(sessionId: String, clip: Clip, file: File) = open("transfer").use { c ->
+    private suspend fun send(sessionId: String, clip: Clip, file: File, limit: Long) = open("transfer").use { c ->
         uploads[clip.clipId] = c
         c.send(json("type" to "UPLOAD_BEGIN", "sessionId" to sessionId, "clipId" to clip.clipId, "bytes" to clip.bytes, "sha256" to clip.sha256))
         val buffer = ByteArray(Protocol.CHUNK_BYTES)
@@ -222,8 +225,11 @@ class StudioClient(context: Context, private val scope: CoroutineScope, private 
                         val at = m.header.long("offset") ?: throw ProtocolException("Missing offset")
                         if (at !in 0..clip.bytes) throw ProtocolException("Bad offset")
                         if (at == clip.bytes) { c.send(json("type" to "UPLOAD_END", "clipId" to clip.clipId)); continue }
-                        if (!events.mayTransfer()) throw ProtocolException("Recording has priority")
-                        val n = minOf(buffer.size.toLong(), clip.bytes - at).toInt()
+                        // The recorder comes first: small pieces, a steady pace, and a stop as soon as the phone is under pressure.
+                        val gentle = events.isRecording
+                        if (gentle) delay(Protocol.GENTLE_CHUNK_BYTES * 1000L / limit)
+                        events.copyHold?.let { throw ProtocolException(it, "RECORDER_PRIORITY") }
+                        val n = minOf(if (gentle) Protocol.GENTLE_CHUNK_BYTES.toLong() else buffer.size.toLong(), clip.bytes - at).toInt()
                         f.seek(at)
                         f.readFully(buffer, 0, n)
                         c.send(json("type" to "CHUNK", "clipId" to clip.clipId, "offset" to at, "sha256" to Protocol.sha256Hex(buffer, n)), buffer, n)

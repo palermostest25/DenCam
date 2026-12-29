@@ -52,6 +52,12 @@ public enum Clock {
     public private(set) var preview: Data?
     public private(set) var previewRotation = 0
     public private(set) var previewAt: Int64 = 0
+    @ObservationIgnored public private(set) var previewCount = 0
+    /// Open framing views of this camera; each asks the phone for the better picture.
+    @ObservationIgnored public var viewers = 0
+    /// OBS is reading this picture until then.
+    @ObservationIgnored var liveUntil: Int64 = 0
+    @ObservationIgnored var previewAskedAt: Int64 = 0
     @ObservationIgnored public internal(set) var lastHeard: Int64 = 0
     @ObservationIgnored var control: FrameChannel?
     @ObservationIgnored var waiting: [String: Waiter] = [:]
@@ -65,6 +71,9 @@ public enum Clock {
     public var recState: RecState? { state?["state"].string.flatMap(RecState.init) }
     public var busy: Bool { recState?.busy ?? false }
     public var sessionId: String? { state?["sessionId"].string }
+    /// Functions newer than protocol 1.0 are used only when the phone lists them.
+    public func can(_ feature: String) -> Bool { capabilities?["features"].array.contains { $0.string == feature } ?? false }
+    public var armed: Bool { state?["armed"].bool == true }
     public func link(_ now: Int64 = Clock.now) -> Link { !connected || now - lastHeard > 12_000 ? .offline : now - lastHeard > 5_000 ? .stale : .online }
 
     func accept(_ s: JSON) -> Bool {
@@ -98,7 +107,7 @@ public enum Clock {
         waiting = [:]
     }
 
-    func show(preview jpeg: Data, rotation: Int, now: Int64) { preview = jpeg; previewRotation = rotation; previewAt = now }
+    func show(preview jpeg: Data, rotation: Int, now: Int64) { preview = jpeg; previewRotation = rotation; previewAt = now; previewCount += 1 }
     func ping(_ id: Int64, _ now: Int64) { pings[id] = now; if pings.count > 32, let old = pings.keys.min() { pings[old] = nil } }
     func pong(_ id: Int64, mono: Int64, now: Int64) {
         guard let sent = pings.removeValue(forKey: id) else { return }
@@ -124,13 +133,29 @@ public enum TransferState: String, Sendable { case queued, active, paused, waiti
     @ObservationIgnored var sampleAt: Int64 = 0
     @ObservationIgnored var sampleBytes: Int64 = 0
     @ObservationIgnored var failures = 0
+    @ObservationIgnored var slowSince: Int64 = 0
     nonisolated public var id: String { clip.clipId }
     init(sessionId: String, deviceId: String, clip: Clip) { self.sessionId = sessionId; self.deviceId = deviceId; self.clip = clip }
+}
+
+/// Lens, zoom and format of every camera, saved under a name for the next gig in the same room.
+public struct SavedSetup: Codable, Sendable, Equatable, Identifiable {
+    public struct Entry: Codable, Sendable, Equatable { public var name: String, lensId: String?, zoom: Double, format: VideoFormat, audio: Bool }
+    public var name: String, cameras: [String: Entry]
+    public var id: String { name }
+}
+
+public struct ObsSettings: Codable, Sendable, Equatable {
+    public var enabled = false, host = "127.0.0.1", port: UInt16 = 4455, followRecording = false
 }
 
 public struct StudioSettings: Codable, Sendable, Equatable {
     public var name = Host.name, port = DenCam.defaultPort, autoTransfer = true, parallelTransfers = 2, plannedMinutes = 120
     public var alertSound = true, lastSessionName = "", checkForUpdates = true
+    public var copyWhileRecording = false, copyLimitMBps = 3
+    public var batteryWarning = 20, batteryCritical = 10, storageMargin = 15, muteWarnings = false
+    public var shortcuts = false, setups: [SavedSetup] = [], obs = ObsSettings(), cueSound = false
+    public var pictureFeed = false, feedPort: UInt16 = 47810, feedToken = ""
     public init() {}
 
     /// Missing keys keep their defaults, so an older settings file always loads.
@@ -140,6 +165,9 @@ public struct StudioSettings: Codable, Sendable, Equatable {
         func get<T: Decodable>(_ k: CodingKeys, _ value: inout T) { if let v = try? c.decodeIfPresent(T.self, forKey: k) { value = v } }
         get(.name, &name); get(.port, &port); get(.autoTransfer, &autoTransfer); get(.parallelTransfers, &parallelTransfers); get(.plannedMinutes, &plannedMinutes)
         get(.alertSound, &alertSound); get(.lastSessionName, &lastSessionName); get(.checkForUpdates, &checkForUpdates)
+        get(.copyWhileRecording, &copyWhileRecording); get(.copyLimitMBps, &copyLimitMBps); get(.batteryWarning, &batteryWarning); get(.batteryCritical, &batteryCritical)
+        get(.storageMargin, &storageMargin); get(.muteWarnings, &muteWarnings); get(.shortcuts, &shortcuts); get(.setups, &setups); get(.obs, &obs); get(.cueSound, &cueSound)
+        get(.pictureFeed, &pictureFeed); get(.feedPort, &feedPort); get(.feedToken, &feedToken)
     }
 
     enum Host {

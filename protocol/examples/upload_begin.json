@@ -1,7 +1,7 @@
 {
   "type": "UPLOAD_BEGIN",
-  "sessionId": "e27cff12-6685-474e-8678-d701f7a1c03b",
-  "clipId": "b5844a68-d5cb-4c11-9170-c6b25a048566",
+  "sessionId": "74a2cb73-fdd1-47e5-a0da-fb620f710326",
+  "clipId": "1f7f7d66-310b-4799-90b7-09bdf7a7733d",
   "bytes": 9000008,
-  "sha256": "12d61a3bca4f438fff664797b776d63a59821b5baf474617096063f37ed79552"
+  "sha256": "a6b1f1d6f31762e566516966dd4217719efecf34b372abc6c077a1728c353cb1"
 }

@@ -1,6 +1,6 @@
 name: Apple
 on:
-  push: { branches: [main], paths: [apps/ios-camera/**, apps/macos-studio/**, shared/**, protocol/**, tools/**, VERSION, .github/workflows/apple.yml] }
+  push: { branches: [main], paths: [apps/ios-camera/**, apps/macos-studio/**, shared/**, protocol/**, tools/**, scripts/macos-smoke-test.sh, VERSION, .github/workflows/apple.yml] }
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -64,6 +64,16 @@ jobs:
         with: { name: macos-ui-test, path: ui-test, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v7
         with: { name: macos, path: dist/*.dmg }
+  macos-intel:
+    needs: macos-studio
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: macos, path: dist }
+      - name: Open the disk image and start Studio on an Intel Mac with macOS 15
+        run: ./scripts/macos-smoke-test.sh dist/*.dmg x86_64
   ios-camera:
     runs-on: macos-26
     timeout-minutes: 60

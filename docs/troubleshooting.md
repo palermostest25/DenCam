@@ -22,6 +22,11 @@ One page, no internet needed.
 | Copying is slow | Put laptop and phones near the router, use 5 GHz, copy one phone at a time in Settings, or finish at home |
 | Copying fails again and again | Export on the phone: Android Export to Downloads (USB), iPhone Save to Files (USB-C drive or AirDrop). In Studio: Sessions > Import from a phone folder. Every file is checked |
 | A file is listed as `.corrupt` | The phone died while writing it. It cannot be played. All files before it are complete |
+| iPhone: DenCam does not open any more | The certificate expired or was revoked. Sign and install again *over* it with the same team and bundle ID; do not delete it. Recordings stay |
+| Copying during a recording waits | The phone puts the recording first: it is hot, low on battery, or dropped a frame in the last minute. It continues by itself, at the latest after the stop |
+| OBS cannot be reached | OBS open? Tools > WebSocket Server Settings: server on, same port and password. The recording on the phones does not need OBS |
+| Shortcut does nothing | Turn it on in Settings. If another program uses the same keys, Studio says so there |
+| An editor cannot find the files | Connect the drive under the same name or letter as during the export, or export again |
 | Mac asks about the keychain | Always Allow. It is Studio's own key |
 | Dim screen will not leave | Hold a finger on it for two seconds. While recording this stops the recording |
 

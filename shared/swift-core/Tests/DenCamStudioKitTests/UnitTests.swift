@@ -1,6 +1,9 @@
 import DenCamCore
 @testable import DenCamStudioKit
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 import XCTest
 
 enum Repo {
@@ -149,5 +152,47 @@ final class UnitTests: XCTestCase {
         let s = try JSONDecoder().decode(StudioSettings.self, from: Data(#"{"port": 5000, "future": 1}"#.utf8))
         XCTAssertEqual(s.port, 5000)
         XCTAssertEqual(s.plannedMinutes, 120)
+        XCTAssertFalse(s.copyWhileRecording)
+    }
+
+    /// The same session as in the Windows test; both Studios must place every clip on the same frame.
+    @MainActor func testEditorTimeline() async throws {
+        func clip(_ camera: Int, _ seq: Int, _ start: Int64, _ length: Int64, _ gap: Int64 = 0, _ range: String? = nil) -> Clip {
+            Clip(clipId: String(format: "00000000-0000-4000-8000-%06d%06d", camera, seq), seq: seq, bytes: 1, sha256: String(repeating: "a", count: 64), startPtsUs: start * 1000, startMonoMs: 0, durationMs: length, width: 1920, height: 1080, fps: 30,
+                 codec: "hevc", rotation: camera == 2 ? 90 : 0, frames: 1, gapBeforeUs: gap, audioCodec: camera == 3 ? nil : "aac", dynamicRange: range)
+        }
+        func camera(_ n: Int, _ name: String, _ clips: [Clip]) -> SessionCamera {
+            var c = SessionCamera(deviceId: "\(n)", name: name, folder: "0\(n)", model: "m")
+            c.manifest = ["clips": .array(clips.map(\.json))]
+            return c
+        }
+        var s = SessionRecord(id: "00000000-0000-4000-8000-000000000000", name: "Perth & <DJ> Hub", started: Date(timeIntervalSince1970: 0))
+        s.cameras = [camera(1, "Decks", [clip(1, 1, 0, 60_000), clip(1, 2, 60_000, 60_000), clip(1, 3, 125_000, 10_000, 5_000_000)]), camera(2, "Front", [clip(2, 1, 0, 60_000), clip(2, 2, 60_000, 60_000)]), camera(3, "Side", [clip(3, 1, 0, 60_000, 0, "hlg")])]
+        (s.cameras[0].startOffsetMs, s.cameras[0].audioOffsetMs, s.cameras[0].audioDriftPpm) = (20, 90_020, 100)
+        (s.cameras[1].startOffsetMs, s.cameras[1].manualOffsetMs) = (50, 100)
+        s.cues = [5000]
+        var files = Dictionary(uniqueKeysWithValues: s.cameras.flatMap { c in c.clips.map { ($0.clipId, "/Volumes/My SSD/DenCam/\(c.folder)/\($0.file)") } })
+        XCTAssertNil(EditTimeline(s, files: [:], master: nil))
+
+        let with = EditTimeline(s, files: files, master: ("/Volumes/My SSD/DenCam/audio/dj-master.wav", 600_000))!
+        XCTAssertEqual(with.tracks.map { with.placed($0).map(\.start) }, [[2701, 4501, 6451], [2705, 4505], [2700]]) // Side has no match and sits at the common start
+        XCTAssertEqual(with.placed(with.tracks[0]).map(\.length), [1800, 1800, 300])
+        XCTAssertEqual(with.frames, 18_000)
+        XCTAssertEqual(with.markers.map { Int($0.at) }, [95_000, 215_032])
+
+        files[s.cameras[2].clips[0].clipId] = nil // not copied yet
+        let without = EditTimeline(s, files: files, master: nil)!
+        XCTAssertEqual(without.tracks.map(\.name), ["Decks", "Front"])
+        XCTAssertEqual(without.placed(without.tracks[1]).map(\.start), [4, 1804])
+
+        let texts = [with.fcpxml(multicam: false), with.fcpxml(multicam: true), with.premiere(), without.fcpxml(multicam: true)]
+        for t in texts {
+            XCTAssertTrue(XMLParser(data: Data(t.utf8)).parse(), t)
+            XCTAssertTrue(t.contains("Perth &amp; &lt;DJ&gt; Hub"))
+            XCTAssertTrue(t.contains("My%20SSD"))
+        }
+        if let out = ProcessInfo.processInfo.environment["DENCAM_EXPORT_SAMPLES"] {
+            for (n, t) in zip(["resolve-timeline.fcpxml", "final-cut-multicam.fcpxml", "premiere.xml"], texts) { try Data(t.utf8).write(to: URL(fileURLWithPath: out).appendingPathComponent(n)) }
+        }
     }
 }

@@ -53,6 +53,15 @@ def step(text):
     print(f"\n== {text}", flush=True)
 
 
+async def gentle_copy(studio, link, sid):
+    """Copies a finished file at the lowest speed while the recording goes on."""
+    clip, t0 = link.manifests[sid]["clips"][0], time.monotonic()
+    path = await studio.transfer(link, sid, clip["clipId"], whileRecording=True, maxBytesPerSec=250_000)
+    rate = clip["bytes"] / (time.monotonic() - t0) / 1e6
+    print(f"copied {clip['bytes'] / 1e6:.2f} MB at {rate:.2f} MB/s while recording; limit 0.25")
+    assert rate < 0.3 and not ffprobe(path)[2]
+
+
 async def fresh_link(studio, old=None, timeout=60):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -170,13 +179,49 @@ async def main():
         assert abs(x["startPtsUs"] + x["durationMs"] * 1000 - y["startPtsUs"]) < 2000, "segments must be contiguous"
     print("frames in files:", total, "reported by recorder at stop:", stop_at["recording"]["samples"])
 
+    step("File length, sync cue, live picture and copying during a recording")
+    await link.wait_state("READY")
+    assert (await link.command("SET_SEGMENT", args={"seconds": 5}))[0]["accepted"] is False
+    assert (await link.command("SET_SEGMENT", args={"seconds": 15}))[1]["ok"]
+    await link.wait(lambda c: c.state["segmentSeconds"] == 15 and c.state["state"] == "READY", 15, "15 s files")
+    await link.command("PREVIEW_MODE", args={"mode": "live"})
+    sid3, ack, res = await studio.record_start(link, "Gentle")
+    assert res and res["ok"], (ack, res)
+    at = int(mono() + link.offset + 2500)
+    cue = asyncio.create_task(link.command("SYNC_CUE", args={"atMonoMs": at, "sound": True}))
+    await asyncio.sleep(1.2)
+    (out / "cue-countdown.png").write_bytes(subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True).stdout)
+    ack, res = await cue
+    print("flash", res["data"]["flashMonoMs"] - at, "ms from target")
+    assert res["ok"] and abs(res["data"]["flashMonoMs"] - at) < 150
+    m, jpg = link.previews[-1][1:]
+    first, last = link.previews[0][0], link.previews[-1][0]
+    print("live picture", m["width"], "x", m["height"], round((len(link.previews) - 1) * 1000 / (last - first), 1), "per second")
+    await link.wait(lambda c: sid3 in c.manifests and c.manifests[sid3]["clips"], 40, "first file of the running take")
+    clip = link.manifests[sid3]["clips"][0]
+    plain, _ = await link.command("TRANSFER", sid3, {"clipId": clip["clipId"]})
+    assert plain["code"] == "RECORDING", plain
+    if link.state["transfers"]["held"]:  # a slow emulator drops frames; then the phone must refuse
+        ack, _ = await link.command("TRANSFER", sid3, {"clipId": clip["clipId"], "whileRecording": True})
+        print("phone put the recorder first:", ack)
+        assert ack["code"] == "RECORDER_PRIORITY"
+    else:
+        await gentle_copy(studio, link, sid3)
+    assert link.state["state"] == "RECORDING"
+    assert (await link.command("STOP", sid3))[1]["ok"]
+    await link.command("PREVIEW_MODE", args={"mode": "grid"})
+    assert (await link.command("DIAGNOSTICS"))[1]["data"]["lines"]
+
     step("Process killed mid-recording")
     await link.wait_state("READY")
     sid2, ack, res = await studio.record_start(link, "Killed")
     assert res and res["ok"], (ack, res)
-    await asyncio.sleep(a.segment * 2 + 1.5)
+    await link.wait(lambda c: sid2 in c.manifests and len(c.manifests[sid2]["clips"]) >= 2, 90, "two finished files")
+    await asyncio.sleep(3)
     inside(f"kill -9 $(pidof {PKG})")
     await asyncio.sleep(1)
+    if a.fresh:
+        inside("sed 's#</map>#<long name=\"calmMs\" value=\"0\" /></map>#' shared_prefs/dencam.xml > cache/p && cat cache/p > shared_prefs/dencam.xml")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     link = await fresh_link(studio, link)
     await link.wait(lambda c: sid2 in c.manifests, 10, "manifest")
@@ -188,6 +233,15 @@ async def main():
     assert not ffprobe(path)[2]
     refused = await link.command("DELETE_VERIFIED", sid2, {"clipIds": [m["clips"][1]["clipId"]]})
     assert refused[1]["code"] == "NOT_VERIFIED"
+    if a.fresh:
+        step("Copying during a recording")
+        await link.wait_state("READY", "INTERRUPTED")
+        sid4, ack, res = await studio.record_start(link, "Copy")
+        assert res and res["ok"], (ack, res)
+        await link.wait(lambda c: sid4 in c.manifests and c.manifests[sid4]["clips"], 60, "first file of the running take")
+        await gentle_copy(studio, link, sid4)
+        assert link.state["state"] == "RECORDING"
+        assert (await link.command("STOP", sid4))[1]["ok"]
     print("\nPASS")
 
 

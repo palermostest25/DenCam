@@ -120,9 +120,11 @@ class SegmentRecorder(val format: VideoFormat, private val withAudio: Boolean, p
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            val hlg = format.dynamicRange == "hlg"
+            if (hlg) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, if (hlg) MediaFormat.COLOR_STANDARD_BT2020 else MediaFormat.COLOR_STANDARD_BT709)
             setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, if (hlg) MediaFormat.COLOR_TRANSFER_HLG else MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         }
         val name = findEncoder(format) ?: throw IllegalStateException("No encoder supports ${format.label}")
         encoder = MediaCodec.createByCodecName(name)
@@ -386,7 +388,9 @@ class SegmentRecorder(val format: VideoFormat, private val withAudio: Boolean, p
                 .filter { it.isEncoder && mime in it.supportedTypes }
                 .sortedByDescending { it.isHardwareAccelerated }
                 .firstNotNullOfOrNull {
-                    val v = it.getCapabilitiesForType(mime).videoCapabilities ?: return@firstNotNullOfOrNull null
+                    val caps = it.getCapabilitiesForType(mime)
+                    val v = caps.videoCapabilities ?: return@firstNotNullOfOrNull null
+                    if (f.dynamicRange != null && (f.dynamicRange != "hlg" || caps.profileLevels.none { p -> p.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 })) return@firstNotNullOfOrNull null
                     if (v.areSizeAndRateSupported(f.width, f.height, f.fps.toDouble())) it.name to v.bitrateRange else null
                 }
         }

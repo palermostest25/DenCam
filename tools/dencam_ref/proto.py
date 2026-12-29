@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-VERSION = {"major": 1, "minor": 0}
+VERSION = {"major": 1, "minor": 1}
 CHUNK = 4 * 1024 * 1024
 PRE_AUTH = (16 * 1024, 0)
 POST_AUTH = (1024 * 1024, 8 * 1024 * 1024)

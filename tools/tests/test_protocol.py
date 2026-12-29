@@ -122,3 +122,34 @@ def test_security(tmp_path):
             await c.send(hello)
             assert (await c.recv())[0]["code"] == "BAD_SIGNATURE"
     asyncio.run(go())
+
+
+def test_minor_version_1_functions(tmp_path):
+    async def go():
+        async with Rig(tmp_path) as r:
+            link = await r.link()
+            assert {"cue", "copy-while-recording", "segment-length"} <= set(link.caps["features"])
+            assert (await link.command("SET_SEGMENT", args={"seconds": 5}))[0]["code"] == "BAD_REQUEST"
+            assert (await link.command("SET_SEGMENT", args={"seconds": 30}))[1]["ok"]
+            await link.wait(lambda l: l.state["segmentSeconds"] == 30, 5)
+            sid, _, res = await r.studio.record_start(link, "Copy", 100)
+            assert res["ok"]
+            at = r.cam.mono() + 300
+            _, cue = await link.command("SYNC_CUE", sid, {"atMonoMs": at, "sound": True})
+            assert 0 <= cue["data"]["flashMonoMs"] - at < 100
+            await link.wait(lambda l: l.manifests.get(sid, {}).get("clips") or l.state["recording"]["segments"], 5)
+            await link.command("LIST_CLIPS")
+            clip = link.manifests[sid]["clips"][0]["clipId"]
+            assert (await link.command("TRANSFER", sid, {"clipId": clip}))[0]["code"] == "RECORDING"
+            r.cam.faults.add("hot")
+            asked = {"clipId": clip, "whileRecording": True, "maxBytesPerSec": 20_000_000}
+            await asyncio.sleep(1)
+            assert (await link.command("TRANSFER", sid, asked))[0]["code"] == "RECORDER_PRIORITY"
+            await link.wait(lambda l: l.state["transfers"]["held"], 5)
+            r.cam.faults.discard("hot")
+            r.studio.requested[clip] = asyncio.get_running_loop().create_future()
+            assert (await link.command("TRANSFER", sid, asked))[0]["accepted"]
+            out = await asyncio.wait_for(r.studio.requested[clip], 20)
+            assert out.stat().st_size == link.manifests[sid]["clips"][0]["bytes"] and link.state["state"] == "RECORDING"
+            assert (await link.command("STOP", sid))[1]["ok"]
+    asyncio.run(go())

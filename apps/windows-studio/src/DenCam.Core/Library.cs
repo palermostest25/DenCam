@@ -34,18 +34,33 @@ public sealed class SessionRecord
     public bool Active { get; set; }
     public int PlannedMinutes { get; set; }
     public string? MasterAudio { get; set; }
+    /// <summary>Sync flashes in milliseconds after the common start.</summary>
+    public List<double>? Cues { get; set; }
     public List<SessionCamera> Cameras { get; set; } = [];
 }
 
 public sealed record ClipInfo(string ClipId, int Seq, string File, long Bytes, string Sha256, long StartPtsUs, long DurationMs, bool Recovered)
 {
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public int Fps { get; init; }
+    public int Rotation { get; init; }
+    public long GapBeforeUs { get; init; }
+    public string? AudioCodec { get; init; }
+    public string? DynamicRange { get; init; }
+
     /// <summary>Null when a phone sends something that does not follow the protocol.</summary>
     public static ClipInfo? Parse(JsonObject? o)
     {
         if (o.Str("clipId") is not { } id || !Protocol.Uuid().IsMatch(id) || o.Str("file") is not { } file || !Protocol.ClipFile().IsMatch(file) ||
             o.Str("sha256") is not { } sha || !Protocol.Hex64().IsMatch(sha) || o.Int("bytes") is not > 0 || o.Int("seq") is not > 0) return null;
-        return new(id, (int)o.Int("seq")!.Value, file, o.Int("bytes")!.Value, sha, o.Int("startPtsUs") ?? 0, o.Int("durationMs") ?? 0, o.Bool("recovered") ?? false);
+        return new(id, (int)o.Int("seq")!.Value, file, o.Int("bytes")!.Value, sha, o.Int("startPtsUs") ?? 0, o.Int("durationMs") ?? 0, o.Bool("recovered") ?? false)
+        {
+            Width = Small(o, "width"), Height = Small(o, "height"), Fps = Small(o, "fps"), Rotation = Small(o, "rotation"), GapBeforeUs = o.Int("gapBeforeUs") ?? 0,
+            AudioCodec = o.Str("audioCodec"), DynamicRange = o.Str("dynamicRange") is "sdr" ? null : o.Str("dynamicRange"),
+        };
     }
+    static int Small(JsonObject? o, string key) => (int)Math.Clamp(o.Int(key) ?? 0, 0, 100_000);
     public static List<ClipInfo> From(JsonObject? manifest) => [.. manifest.Arr("clips").Select(c => Parse(c as JsonObject)).OfType<ClipInfo>().OrderBy(c => c.Seq)];
 }
 

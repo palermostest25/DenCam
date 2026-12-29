@@ -19,8 +19,11 @@ public sealed partial class CamerasPage : Page, IRefresh
         SessionName.Text = Core.Settings.LastSessionName;
         SessionName.LostFocus += (_, _) => { Core.Settings.LastSessionName = SessionName.Text; Core.SaveSettings(); };
         Unloaded += (_, _) => inspector?.Close();
+        obs = ObsControls.Menu();
+        Tools.Children.Insert(0, obs);
         Refresh();
     }
+    readonly DropDownButton obs;
 
     CameraTile? Current => Tiles.SelectedItem as CameraTile;
 
@@ -65,6 +68,10 @@ public sealed partial class CamerasPage : Page, IRefresh
             networkText = a.Count == 0 ? "No network. Join the camera Wi-Fi." : $"{a[0].Interface}: {a[0].Ip}:{Core.Port}";
         }
         NetworkText.Text = networkText;
+        obs.Visibility = Core.Settings.Obs.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        (obs.Content, obs.IsEnabled) = (App.ObsText, App.Obs.State == ObsState.Connected);
+        SetupsButton.IsEnabled = !busy && !Core.RecordingNow;
+        CueButton.IsEnabled = !busy && Core.CueCameras.Count > 0;
         ShowAlerts();
     }
 
@@ -124,7 +131,46 @@ public sealed partial class CamerasPage : Page, IRefresh
         return $"{r.Camera.Name}: {(!r.Outcome.Ok ? r.Outcome.Message : r.Outcome.Data.Bool("ready") == true ? "ready" : "not ready")}{(issues.Count > 0 ? "\n" + string.Join("\n", issues) : "")}";
     }));
 
-    async void RecordOrStop(object sender, RoutedEventArgs e)
+    void FillSetups(object? sender, object e)
+    {
+        SetupsMenu.Items.Clear();
+        var setups = Core.Settings.Setups;
+        MenuFlyoutItem Item(string text, Func<Task> work, bool on = true)
+        {
+            var i = new MenuFlyoutItem { Text = text, IsEnabled = on };
+            i.Click += async (_, _) => { if (busy) return; busy = true; try { await work(); } finally { busy = false; } };
+            return i;
+        }
+        foreach (var s in setups) SetupsMenu.Items.Add(Item($"Apply {s.Name}", async () => await Ui.Tell($"Setup {s.Name}", await Core.ApplySetupAsync(s))));
+        if (setups.Count > 0) SetupsMenu.Items.Add(new MenuFlyoutSeparator());
+        SetupsMenu.Items.Add(Item("Save current setup", async () =>
+        {
+            var name = new TextBox { Header = "Name", Text = SessionName.Text, MaxLength = 60 };
+            var body = new StackPanel { Spacing = 12, Children = { new TextBlock { Text = "Keeps lens, zoom, format and audio of every connected camera, for example under the name of the venue.", TextWrapping = TextWrapping.Wrap }, name } };
+            var r = await Ui.Show(new ContentDialog { XamlRoot = App.Window.Root, Title = "Save this setup", Content = body, PrimaryButtonText = "Save", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary });
+            if (r == ContentDialogResult.Primary && name.Text.Trim() is { Length: > 0 } n) Core.SaveSetup(n);
+        }, Core.Cameras.Any(c => c.State != null)));
+        if (setups.Count == 0) return;
+        var delete = new MenuFlyoutSubItem { Text = "Delete" };
+        foreach (var s in setups) delete.Items.Add(Item(s.Name, () => { Core.Settings.Setups.Remove(s); Core.SaveSettings(); return Task.CompletedTask; }));
+        SetupsMenu.Items.Add(delete);
+    }
+
+    async void Cue(object sender, RoutedEventArgs e)
+    {
+        var sound = Core.Settings.CueSound;
+        if (busy || !await Ui.Confirm("Show the sync cue?", $"All armed phones and this screen count down for four seconds, then flash white together{(sound ? " with a short tone" : "")}. Do it once after Record all and before the set, with the phones or this screen in view of the cameras.", "Start countdown")) return;
+        busy = true;
+        try
+        {
+            var r = await Core.SyncCueAsync(sound);
+            await Ui.Tell("Sync cue", r + (Core.Sessions.Active == null ? "\n\nNothing was recording, so this was only a rehearsal." : "\n\nThe moment is marked in the editor files of this session."));
+        }
+        finally { busy = false; }
+    }
+
+    void RecordOrStop(object sender, RoutedEventArgs e) => RecordOrStop();
+    public async void RecordOrStop()
     {
         if (busy) return;
         busy = true;

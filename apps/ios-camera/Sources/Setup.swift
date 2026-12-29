@@ -8,6 +8,8 @@ struct Setup: View {
     @State private var manual = false
     @State private var found: Offered?
     @State private var name = ""
+    @State private var update: String?
+    @State private var newer = false
 
     var body: some View {
         let idle = !c.state.busy
@@ -37,6 +39,10 @@ struct Setup: View {
                     ForEach(options, id: \.self) { Text("\($0.label), \($0.bitrate / 1_000_000) Mb/s").tag($0) }
                 }
                 choice("Extra rotation", Binding(get: { c.settings.rotation }, set: { r in c.update { $0.rotation = r } })) { ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) } }
+                choice("File length", Binding(get: { Int(c.settings.segmentSeconds) }, set: { n in c.update { $0.segmentSeconds = Double(n) } })) {
+                    ForEach(Array(Set([30, 60, 120, 300, Int(c.settings.segmentSeconds)])).sorted(), id: \.self) { Text($0 < 60 ? "\($0) s" : "\($0 / 60) min").tag($0) }
+                }
+                Note("If the phone loses power, the file being written is lost. Shorter files lose less.")
                 toggle("Scratch audio", "Records the phone microphone to help line up angles", \.audio)
             }.disabled(!idle)
             Panel {
@@ -50,6 +56,18 @@ struct Setup: View {
                 Text("Diagnostics").font(.headline)
                 Note("Version \(appVersion), protocol \(DenCam.major).\(DenCam.minor). Logs hold no video and no keys.")
                 if let d = signedUntil { Note("Signed until \(d.formatted(date: .long, time: .omitted)). Install a freshly signed build before then.", d.timeIntervalSinceNow < 30 * 86_400 ? Ink.rec : Ink.muted) }
+                if let update { Note(update) }
+                HStack {
+                    Button("Check for updates") {
+                        update = "Checking…"
+                        Task {
+                            guard let r = await Release.latest() else { return update = "The release page cannot be reached. That is normal without internet." }
+                            newer = r.isNewer(than: appVersion)
+                            update = newer ? "Version \(r.version) is available. Install it the way you installed this one, for example with Feather. Recordings and pairing stay." : "This is the newest version."
+                        }
+                    }
+                    if newer { Link("Open page", destination: Release.page) }
+                }.buttonStyle(.bordered)
                 ShareLink("Share log", item: c.logLines.joined(separator: "\n")).buttonStyle(.bordered)
             }
         }

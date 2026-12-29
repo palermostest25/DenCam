@@ -38,7 +38,7 @@ public sealed partial class CameraTile : UserControl
         };
     }
 
-    public static string Format(System.Text.Json.Nodes.JsonObject? f) => f == null ? "" : $"{(f.Int("height") == 2160 ? "4K" : f.Int("height") + "p")}{f.Int("fps")} {(f.Str("codec") == "hevc" ? "HEVC" : "H.264")}";
+    public static string Format(System.Text.Json.Nodes.JsonObject? f) => DenCam.Core.Studio.FormatLabel(f);
 
     public void Refresh(bool selected)
     {

@@ -22,7 +22,7 @@ Allow an evening for this the first time. After that, a gig setup is: router on,
 
 ## 4. iPhone
 
-1. [Sign and install the app](installation.md#iphone) with your Apple developer team. You do this about once a year.
+1. [Sign and install the app](installation.md#iphone) with Feather or Xcode. You do this about once a year.
 2. Open DenCam and go through the setup. Tap **Allow** for camera and local network.
 3. Pair it the same way as the Android phones.
 
@@ -32,7 +32,7 @@ Read the battery warning in the [headless guide](headless-phone.md) first. Then 
 
 ```sh
 cd tools/headless-pixel
-./headless.sh install DenCam-1.0.0-android.apk
+./headless.sh install DenCam-1.1.0-android.apk
 ./headless.sh open     # unlock in the mirror window, allow permissions, finish setup
 ./headless.sh pair     # paste the link from Studio > Add camera > Copy link
 ```

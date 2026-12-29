@@ -29,6 +29,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public private(set) var logLines: [String] = []
     public internal(set) var port: UInt16 = 0
     public internal(set) var serverProblem: String?
+    /// Studio time of the running sync cue; the screen counts down to it and flashes too.
+    public private(set) var cueAt: Int64?
+    /// What only the app can see: laptop power and similar.
+    @ObservationIgnored public var hostConditions: (() -> [Condition])?
     public var settings: StudioSettings { didSet { if settings != oldValue { save(settings, "settings.json") } } }
 
     @ObservationIgnored public let fingerprint: String
@@ -39,6 +43,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     @ObservationIgnored private var memory: [String: Memo]
     @ObservationIgnored private var battery: [String: Severity] = [:]
     @ObservationIgnored private var stopping: Set<String> = []
+    @ObservationIgnored private var weak: Set<String> = []
     @ObservationIgnored private var checking = false
     @ObservationIgnored private let writer = DriveWriter()
     @ObservationIgnored private var ticker: Task<Void, Never>?
@@ -302,9 +307,75 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         log("Stop \(c.name): \(o.ok ? "complete" : "\(o.code ?? "") \(o.message ?? "")")")
     }
 
+    // MARK: Sync cue
+
+    public var cueCameras: [Camera] { cameras.filter { $0.can("cue") && $0.armed && $0.link() == .online && $0.clock != nil } }
+
+    /// All screens count down and flash at one moment, so every angle and microphone catches the same event.
+    public func syncCue(sound: Bool) async -> String {
+        let group = cueCameras
+        guard !group.isEmpty, cueAt == nil else { return "No armed camera can show the cue." }
+        let at = Clock.now + 4000
+        cueAt = at
+        defer { cueAt = nil }
+        let results = await each(group) { c -> (Outcome, Double) in
+            let offset = c.clock?.offset ?? 0
+            return (await self.command(c, "SYNC_CUE", ["atMonoMs": JSON(Int64(Double(at) + offset)), "sound": JSON(sound)]), offset)
+        }
+        if let s = activeSession, results.contains(where: { $0.1.0.ok }), let start = commonStart(s) { update(s.id) { $0.cues = ($0.cues ?? []) + [(Double(at) - start).rounded()] }; writeSessionFile(s.id) }
+        let lines = results.map { c, r in
+            r.0.ok ? "\(c.name): flashed" + (r.0.data["flashMonoMs"].double.map { String(format: " %+.0f ms from target", $0 - r.1 - Double(at)) } ?? "") : "\(c.name): \(r.0.message ?? r.0.code ?? "no answer")"
+        }
+        lines.forEach { log("Sync cue, \($0)") }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Studio time of the requested start, worked out from any phone that is still recording this session.
+    private func commonStart(_ s: SessionRecord) -> Double? {
+        for e in s.cameras { if let offset = e.startOffsetMs, let c = camera(e.deviceId), c.sessionId == s.id, let clock = c.clock, let first = c.state?["recording"]["firstSampleMonoMs"].double { return first - clock.offset - offset } }
+        return nil
+    }
+
+    // MARK: Saved setups
+
+    public func saveSetup(_ name: String) {
+        var entries: [String: SavedSetup.Entry] = [:]
+        for c in cameras { if let s = c.state, let f = VideoFormat(s["format"]) { entries[c.deviceId] = .init(name: c.name, lensId: s["lensId"].string, zoom: s["zoom"].double ?? 1, format: f, audio: s["format"]["audio"].bool ?? false) } }
+        settings.setups = settings.setups.filter { $0.name != name } + [SavedSetup(name: name, cameras: entries)]
+    }
+
+    /// Applies each camera's own saved values and says what every one of them did.
+    public func apply(_ setup: SavedSetup) async -> String {
+        let results = await each(cameras) { c -> String in
+            guard let e = setup.cameras[c.deviceId] else { return "not in this setup, unchanged" }
+            let lens: JSON = ["lensId": JSON(e.lensId)], other = e.lensId != nil && e.lensId != c.state?["lensId"].string
+            // A lens may not offer the current format, so the format can have to come first.
+            var switched = other ? await self.command(c, "SET_CAMERA", lens) : Outcome(true)
+            let format = await self.command(c, "SET_FORMAT", e.format.json(audio: e.audio))
+            if !switched.ok { switched = await self.command(c, "SET_CAMERA", lens) }
+            guard format.ok, switched.ok else { return "not fully applied. \((format.ok ? switched : format).message ?? "No answer")" }
+            let zoom = await self.command(c, "SET_CAMERA", ["zoom": JSON(e.zoom)])
+            return zoom.ok ? "\(e.format.label), zoom \(String(format: "%.1f", e.zoom))×" : "zoom not applied. \(zoom.message ?? "")"
+        }
+        return results.map { "\($0.0.name): \($0.1)" }.joined(separator: "\n")
+    }
+
+    /// The best picture someone is looking at decides; repeated when a phone reconnects.
+    private func adjustPreviews(_ now: Int64) {
+        for c in cameras where c.connected && now - c.previewAskedAt > 3000 {
+            let want = c.liveUntil > now ? (c.can("live-preview") ? "live" : "focus") : c.viewers > 0 ? "focus" : "grid"
+            guard let mode = c.state?["preview"]["mode"].string, mode != want else { continue }
+            c.previewAskedAt = now
+            Task { await command(c, "PREVIEW_MODE", ["mode": JSON(want)]) }
+        }
+    }
+    public func watch(_ c: Camera, _ on: Bool) { c.viewers = max(0, c.viewers + (on ? 1 : -1)); c.previewAskedAt = 0; adjustPreviews(Clock.now) }
+    func streamed(_ c: Camera) { let new = c.liveUntil < Clock.now; c.liveUntil = Clock.now + 5000; if new { c.previewAskedAt = 0; adjustPreviews(Clock.now) } }
+
     private func closeIfDone(_ sid: String) {
         guard let s = sessions[sid], s.active, !s.cameras.contains(where: { $0.started && !$0.stopConfirmed }) else { return }
         update(sid) { $0.active = false; $0.stopped = Date() }
+        for t in transfers.values where t.state == .waiting { t.notBefore = 0 } // what gave way to the recorder can go now
         writeSessionFile(sid)
     }
 
@@ -380,12 +451,17 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         for t in transfers.values where t.state == .active && now > t.deadline { retry(t, "No data arrived", now) }
         let pending = transfers.values.filter { [.queued, .waiting].contains($0.state) }.sorted { ($0.clip.seq, $0.deviceId) < ($1.clip.seq, $1.deviceId) }
         guard !pending.isEmpty else { return }
-        let blocked = transfersPaused ? "Paused" : activeSession != nil || cameras.contains { $0.busy && $0.connected } ? "Waits until recording ends" : destinationStatus.blocks
+        let recording = recordingNow, gentle = recording && settings.copyWhileRecording
+        let blocked = transfersPaused ? "Paused" : recording && !gentle ? "Waits until recording ends" : destinationStatus.blocks
         let running = transfers.values.filter { $0.state == .active }
         var active = running.count, used = Set(running.map(\.deviceId))
         for t in pending {
             let c = camera(t.deviceId)
-            let why = blocked ?? (c?.connected != true ? "Waits for the camera" : now < t.notBefore ? t.detail : destinationFree - Destination.reserve < t.clip.bytes ? "The drive is full" : nil)
+            var why = blocked
+            if why == nil, c?.connected != true { why = "Waits for the camera" }
+            if why == nil, gentle, let c { why = holdBack(c) }
+            if why == nil, now < t.notBefore { why = t.detail }
+            if why == nil, destinationFree - Destination.reserve < t.clip.bytes { why = "The drive is full" }
             if let why {
                 if t.state != .waiting || t.detail != why { t.state = .waiting; t.detail = why }
                 continue
@@ -394,17 +470,34 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             guard active < settings.parallelTransfers, used.insert(t.deviceId).inserted, let c else { continue }
             active += 1
             t.state = .active
-            (t.deadline, t.sampleAt, t.sampleBytes) = (now + 15_000, now, t.received)
+            (t.deadline, t.sampleAt, t.sampleBytes, t.slowSince) = (now + 15_000, now, t.received, 0)
+            let limit = JSON(Int64(max(1, settings.copyLimitMBps)) * 1_000_000)
             Task {
-                let o = await command(c, "TRANSFER", ["clipId": JSON(t.clip.clipId)], session: t.sessionId)
+                let o = await command(c, "TRANSFER", ["clipId": JSON(t.clip.clipId), "whileRecording": JSON(gentle), "maxBytesPerSec": limit], session: t.sessionId)
                 guard !o.ok, t.state == .active else { return }
                 if o.code == "UNKNOWN_CLIP" { set(t, .failed, "The clip is no longer on the phone") } else { retry(t, o.message ?? "The camera refused", Clock.now) }
             }
         }
     }
 
+    public var recordingNow: Bool { activeSession != nil || cameras.contains { $0.busy && $0.connected } }
+
+    /// Reasons to leave a recording phone alone. The phone checks again by itself.
+    private func holdBack(_ c: Camera) -> String? {
+        guard c.busy else { return nil }
+        if !c.can("copy-while-recording") { return "Waits until recording ends" }
+        if let held = c.state?["transfers"]["held"].string { return "Recording first: \(held)" }
+        if (c.clock?.uncertainty ?? 999) > 100 { return "Recording first: the connection is weak" }
+        return nil
+    }
+
     private func retry(_ t: Transfer, _ why: String, _ now: Int64) {
         guard t.state == .active else { return }
+        if recordingNow { // giving way to the recorder is not a failure
+            t.notBefore = now + 30_000
+            set(t, .waiting, why)
+            return log("Transfer \(t.clip.file) waits: \(why)")
+        }
         t.failures += 1
         t.notBefore = now + min(60_000, 1000 << Int64(min(6, t.failures)))
         set(t, t.failures >= 12 ? .failed : .waiting, why)
@@ -449,6 +542,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
                 if now - t.sampleAt > 1000 {
                     t.bytesPerSecond = Double(t.received - t.sampleBytes) * 1000 / Double(now - t.sampleAt)
                     (t.sampleAt, t.sampleBytes) = (now, t.received)
+                    if t.bytesPerSecond > 1_000_000 || recordingNow { t.slowSince = 0 } else if t.slowSince == 0 { t.slowSince = now }
                 }
                 try await c.send(Frame(["type": "CHUNK_ACK", "clipId": JSON(id), "offset": JSON(t.received)]))
             }
@@ -550,6 +644,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     func tick(_ now: Int64) {
         Task { await refreshDestination() }
         schedule(now)
+        adjustPreviews(now)
         alerts.update(conditions(now), now: now)
     }
 
@@ -585,20 +680,27 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             if let percent = health["battery"]["percent"].int, health["battery"]["charging"].bool != true {
                 // Hysteresis: clear only after the level recovered by five points.
                 let latched = battery[c.deviceId] ?? .info
-                let level: Severity = percent < 10 || latched == .critical && percent < 15 ? .critical : percent < 20 || latched >= .warning && percent < 25 ? .warning : .info
+                let low = Int64(settings.batteryWarning), empty = Int64(settings.batteryCritical)
+                let level: Severity = percent < empty || latched == .critical && percent < empty + 5 ? .critical : percent < low || latched >= .warning && percent < low + 5 ? .warning : .info
                 battery[c.deviceId] = level
                 if level > .info { add("battery", level, "Battery at \(percent) % and not charging") }
             } else { battery[c.deviceId] = nil }
             if let minutes = health["estimatedMinutesRemaining"].int {
                 if minutes < 10 { add("storage", .critical, "About \(minutes) minutes of storage left") }
-                else if Double(minutes) < max(planned, 0) + 15 { add("storage", .warning, "About \(minutes) minutes of storage left, less than planned") }
+                else if Double(minutes) < max(planned, 0) + Double(settings.storageMargin) { add("storage", .warning, "About \(minutes) minutes of storage left, less than planned") }
             }
             if health["thermal"].string == "critical" { add("thermal", .critical, "The phone is overheating and may stop.") }
             else if health["thermal"].string == "serious" { add("thermal", .warning, "The phone is hot.") }
+            let rssi = health["network"]["rssi"].int, lag = c.clock?.uncertainty ?? 0
+            // Hysteresis again: a signal at the edge must not make the alert blink.
+            if lag > 150 || weak.contains(c.deviceId) && lag > 80 || (rssi ?? 0) < -78 || weak.contains(c.deviceId) && (rssi ?? 0) < -73 {
+                weak.insert(c.deviceId)
+                add("link", .warning, "Weak connection\(rssi.map { " (\($0) dBm)" } ?? ""). Recording is not affected; pictures and copying may be slow.")
+            } else { weak.remove(c.deviceId) }
             if let sid = c.sessionId, let m = c.manifests[sid], !m["corrupt"].array.isEmpty { add("corrupt", .critical, "The last segment was damaged. Earlier segments are safe.") }
         }
         let pending = transfers.values.filter { ![.verified, .paused].contains($0.state) }
-        if !pending.isEmpty, session == nil, destinationStatus != .ready {
+        if !pending.isEmpty, session == nil || settings.copyWhileRecording, destinationStatus != .ready {
             let message = switch destinationStatus {
             case .notChosen: "Choose where to save footage."
             case .wrongDrive: "A different drive is connected at the saved location. Nothing is written to it."
@@ -609,8 +711,18 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             list.append(Condition("destination", "Transfers", destinationStatus == .notChosen ? .warning : .critical, message))
         }
         if pending.contains(where: { $0.state == .failed }) { list.append(Condition("transfer-failed", "Transfers", .warning, "Some clips could not be copied. They are still on the phones.")) }
+        if transfers.values.contains(where: { $0.state == .active && $0.slowSince > 0 && now - $0.slowSince > 30_000 }) {
+            list.append(Condition("transfer-slow", "Transfers", .warning, "Copying is slow, under 8 Mb/s. Move the phones closer to the router, or copy at home."))
+        }
+        list += hostConditions?() ?? []
         if let serverProblem { list.append(Condition("server", "Studio", .critical, serverProblem)) }
         return list
+    }
+
+    /// Studio's own report plus the recent log of every phone that is connected.
+    public func report(version: String) async -> String {
+        let logs = await each(cameras.filter { $0.connected && $0.can("diagnostics") }) { await self.command($0, "DIAGNOSTICS") }
+        return ([diagnostics(version: version)] + logs.map { c, o in Self.redact("\n--- \(c.name), phone log\n" + (o.ok ? o.data["lines"].array.compactMap(\.string).joined(separator: "\n") : o.message ?? "no answer")) }).joined(separator: "\n")
     }
 
     /// Plain text, without addresses, tokens or keys.
@@ -619,6 +731,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
                    "Destination: \(destinationStatus), \(destination.fileSystem ?? "unknown file system")"]
         for c in cameras { out.append("\(c.name) | \(c.paired.model) | \(c.link()) | \(c.recState?.rawValue ?? "-") | clock ±\(c.clock.map { String(format: "%.1f", $0.uncertainty) } ?? "?") ms | \(c.health.map { String(decoding: $0.data(), as: UTF8.self) } ?? "-")") }
         for (state, items) in Dictionary(grouping: transfers.values, by: \.state) { out.append("Transfers \(state.rawValue): \(items.count)") }
-        return (out + logLines).joined(separator: "\n").replacing(#/\b(\d{1,3}\.){3}\d{1,3}\b|\b[0-9a-f]{32,64}\b/#, with: "[redacted]")
+        return Self.redact((out + logLines).joined(separator: "\n"))
+    }
+
+    static func redact(_ s: String) -> String {
+        s.replacing(#/\b(\d{1,3}\.){3}\d{1,3}\b|\b[0-9a-f]{32,64}\b/#, with: "[redacted]")
     }
 }

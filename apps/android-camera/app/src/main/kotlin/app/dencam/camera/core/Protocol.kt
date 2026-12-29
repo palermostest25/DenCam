@@ -21,9 +21,10 @@ import kotlinx.serialization.json.longOrNull
 /** DenCam protocol v1. Normative text: docs/protocol-v1.md */
 object Protocol {
     const val MAJOR = 1
-    const val MINOR = 0
+    const val MINOR = 1
     const val DEFAULT_PORT = 47800
     const val CHUNK_BYTES = 4 * 1024 * 1024
+    const val GENTLE_CHUNK_BYTES = 512 * 1024
     const val SERVICE_TYPE = "_dencam._tcp"
 
     fun signaturePayload(channel: String, deviceId: String, nonce: String, fingerprint: String): ByteArray =
@@ -133,12 +134,14 @@ enum class RecState {
     }
 }
 
-data class VideoFormat(val width: Int, val height: Int, val fps: Int, val codec: String, val bitrate: Int) {
+/** [dynamicRange] is `hlg` or `log`; null is ordinary SDR. */
+data class VideoFormat(val width: Int, val height: Int, val fps: Int, val codec: String, val bitrate: Int, val dynamicRange: String? = null) {
     fun json(audio: Boolean) = json(
-        "width" to width, "height" to height, "fps" to fps, "codec" to codec, "bitrate" to bitrate, "audio" to audio,
+        "width" to width, "height" to height, "fps" to fps, "codec" to codec, "bitrate" to bitrate,
+        "dynamicRange" to (dynamicRange ?: "sdr"), "audio" to audio,
     )
 
-    val label get() = "${if (height == 2160) "4K" else "${height}p"}$fps ${if (codec == "hevc") "HEVC" else "H.264"}"
+    val label get() = "${if (height == 2160) "4K" else "${height}p"}$fps ${if (codec == "hevc") "HEVC" else "H.264"}${when (dynamicRange) { "hlg" -> " HDR"; "log" -> " Log"; else -> "" }}"
 
     companion object {
         val DEFAULT = VideoFormat(1920, 1080, 30, "h264", 16_000_000)
@@ -147,6 +150,7 @@ data class VideoFormat(val width: Int, val height: Int, val fps: Int, val codec:
             return VideoFormat(
                 o.long("width")?.toInt() ?: return null, o.long("height")?.toInt() ?: return null,
                 o.long("fps")?.toInt() ?: return null, o.str("codec") ?: return null, o.long("bitrate")?.toInt() ?: return null,
+                o.str("dynamicRange")?.takeIf { it != "sdr" },
             )
         }
     }

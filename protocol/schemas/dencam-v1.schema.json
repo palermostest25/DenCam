@@ -303,6 +303,16 @@
              "hevc"
             ]
            }
+          },
+          "dynamicRanges": {
+           "type": "array",
+           "items": {
+            "enum": [
+             "sdr",
+             "hlg",
+             "log"
+            ]
+           }
           }
          },
          "required": [
@@ -362,6 +372,12 @@
      "type": "boolean"
     },
     "limitations": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "features": {
      "type": "array",
      "items": {
       "type": "string"
@@ -454,6 +470,13 @@
         },
         "audio": {
          "type": "boolean"
+        },
+        "dynamicRange": {
+         "enum": [
+          "sdr",
+          "hlg",
+          "log"
+         ]
         }
        },
        "required": [
@@ -543,7 +566,8 @@
        "enum": [
         "off",
         "grid",
-        "focus"
+        "focus",
+        "live"
        ]
       },
       "lastFrameAgeMs": {
@@ -573,6 +597,16 @@
       },
       "unverifiedBytes": {
        "type": "integer"
+      },
+      "held": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -623,6 +657,9 @@
      "type": "number"
     },
     "rotation": {
+     "type": "integer"
+    },
+    "segmentSeconds": {
      "type": "integer"
     }
    },
@@ -756,7 +793,10 @@
        "type": "boolean"
       },
       "notifications": {
-       "type": ["boolean", "null"]
+       "type": [
+        "boolean",
+        "null"
+       ]
       },
       "localNetwork": {
        "anyOf": [
@@ -932,6 +972,13 @@
        },
        "recovered": {
         "type": "boolean"
+       },
+       "dynamicRange": {
+        "enum": [
+         "sdr",
+         "hlg",
+         "log"
+        ]
        }
       },
       "required": [
@@ -1052,7 +1099,9 @@
       "TRANSFER",
       "CANCEL_TRANSFER",
       "DELETE_VERIFIED",
-      "DIAGNOSTICS"
+      "DIAGNOSTICS",
+      "SYNC_CUE",
+      "SET_SEGMENT"
      ]
     },
     "args": {

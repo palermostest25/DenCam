@@ -37,9 +37,9 @@ public sealed class Rig : IAsyncDisposable
         }
     }
 
-    public static async Task Until(Func<bool> done, int seconds, string what)
+    public static async Task Until(Func<bool> done, int seconds, string what, Func<string>? state = null)
     {
-        for (var t = Stopwatch.StartNew(); !done();) { if (t.Elapsed.TotalSeconds > seconds) throw new TimeoutException(what); await Task.Delay(30); }
+        for (var t = Stopwatch.StartNew(); !done();) { if (t.Elapsed.TotalSeconds > seconds) throw new TimeoutException($"{what}\n{state?.Invoke()}"); await Task.Delay(30); }
     }
 
     public async ValueTask DisposeAsync() { try { Sim?.Kill(true); } catch (InvalidOperationException) { } await Studio.DisposeAsync(); }

@@ -63,3 +63,26 @@ jobs:
           Start-Sleep 3; if (Test-Path $exe) { throw "Uninstall left the app behind" }
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*.exe }
+  arm:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: pip install -q -r tools/requirements.txt
+      - uses: actions/download-artifact@v8
+        with: { name: windows, path: dist }
+      - name: Install the Arm app and drive it
+        run: |
+          $setup = Get-ChildItem dist/*arm64-setup.exe
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          if (-not (netsh advfirewall firewall show rule name="DenCam Studio" | Select-String LocalSubnet)) { throw "Firewall rule missing or too wide" }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null; $env:Path += ";$env:ProgramData\chocolatey\bin" }
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Keeping the default resolution: $_" }
+          ./scripts/windows-ui-test.ps1 -App "$env:ProgramFiles\DenCam Studio\DenCamStudio.exe" -Out ui-test
+        shell: powershell
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: windows-arm-ui-test, path: ui-test, if-no-files-found: ignore }

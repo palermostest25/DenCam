@@ -70,20 +70,22 @@ import DenCamCore
         let types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera]
         let found = [AVCaptureDevice.Position.back, .front].flatMap { p in AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: p).devices }
         lenses = found.compactMap { d in
-            var rates: [[Int]: Set<Int>] = [:]
-            for f in d.formats where Self.usable(f) {
-                let s = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-                for r in [30, 60] where f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= Double(r) && $0.maxFrameRate >= Double(r) }) { rates[[Int(s.width), Int(s.height)], default: []].insert(r) }
+            let formats = [nil, "hlg", "log"].flatMap { range in
+                var rates: [[Int]: Set<Int>] = [:]
+                for f in d.formats where Self.usable(f, range) {
+                    let s = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                    for r in [30, 60] where f.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= Double(r) && $0.maxFrameRate >= Double(r) }) { rates[[Int(s.width), Int(s.height)], default: []].insert(r) }
+                }
+                return [[1280, 720], [1920, 1080], [3840, 2160]].compactMap { s in rates[s].map { Lens.Format(width: s[0], height: s[1], fps: $0.sorted(), codecs: range == nil ? ["h264", "hevc"] : ["hevc"], range: range) } }
             }
-            let formats = [[1280, 720], [1920, 1080], [3840, 2160]].compactMap { s in rates[s].map { Lens.Format(width: s[0], height: s[1], fps: $0.sorted(), codecs: ["h264", "hevc"]) } }
             return formats.isEmpty ? nil : Lens(id: d.uniqueID, name: d.localizedName, front: d.position == .front, minZoom: 1, maxZoom: min(Double(d.maxAvailableVideoZoomFactor), 8), formats: formats)
         }
     }
 
-    /// Standard range only. HDR and Log need a different colour pipeline and are not offered.
-    private nonisolated static func usable(_ f: AVCaptureDevice.Format) -> Bool {
-        let type = CMFormatDescriptionGetMediaSubType(f.formatDescription)
-        return type == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange && f.supportedColorSpaces.contains(.sRGB)
+    private nonisolated static func color(_ range: String?) -> AVCaptureColorSpace { switch range { case "hlg": .HLG_BT2020; case "log": .appleLog; default: .sRGB } }
+    private nonisolated static func pixels(_ range: String?) -> OSType { range == nil ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange }
+    private nonisolated static func usable(_ f: AVCaptureDevice.Format, _ range: String?) -> Bool {
+        CMFormatDescriptionGetMediaSubType(f.formatDescription) == pixels(range) && f.supportedColorSpaces.contains(color(range))
     }
 
     public nonisolated func setHandlers(video: (@Sendable (CMSampleBuffer) -> Void)?, audio: (@Sendable (CMSampleBuffer) -> Void)?) { queue.async { [output] in output.video = video; output.audio = audio } }
@@ -123,7 +125,7 @@ import DenCamCore
         session.addInput(input)
         let video = AVCaptureVideoDataOutput()
         video.alwaysDiscardsLateVideoFrames = false
-        video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixels(format.dynamicRange)]
         video.setSampleBufferDelegate(output, queue: queue)
         guard session.canAddOutput(video) else { throw ProtocolError("CAMERA_UNAVAILABLE", "Video output is not available") }
         session.addOutput(video)
@@ -134,7 +136,7 @@ import DenCamCore
         }
         if audio, let mic = AVCaptureDevice.default(for: .audio) {
             let a = AVAudioSession.sharedInstance()
-            try a.setCategory(.playAndRecord, mode: .videoRecording, options: [.mixWithOthers])
+            try a.setCategory(.playAndRecord, mode: .videoRecording, options: [.mixWithOthers, .defaultToSpeaker]) // the speaker is only used for the sync tone
             try? a.setPrefersNoInterruptionsFromSystemAlerts(true)
             try a.setActive(true)
             let i = try AVCaptureDeviceInput(device: mic), o = AVCaptureAudioDataOutput()
@@ -143,14 +145,14 @@ import DenCamCore
         }
         let best = d.formats.filter { f in
             let s = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-            return usable(f) && Int(s.width) == format.width && Int(s.height) == format.height && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(format.fps) && $0.maxFrameRate >= Double(format.fps) }
+            return usable(f, format.dynamicRange) && Int(s.width) == format.width && Int(s.height) == format.height && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(format.fps) && $0.maxFrameRate >= Double(format.fps) }
         }.min { a, b in // full-sensor readout first, then the lowest top speed, which gives the cleanest picture
             (a.isVideoBinned ? 1 : 0, a.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0) < (b.isVideoBinned ? 1 : 0, b.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0)
         }
         guard let best else { throw ProtocolError("UNSUPPORTED", "This lens does not support \(format.label)") }
         try d.lockForConfiguration()
         d.activeFormat = best
-        d.activeColorSpace = .sRGB
+        d.activeColorSpace = color(format.dynamicRange)
         let frame = CMTime(value: 1, timescale: CMTimeScale(format.fps))
         d.activeVideoMinFrameDuration = frame
         d.activeVideoMaxFrameDuration = frame

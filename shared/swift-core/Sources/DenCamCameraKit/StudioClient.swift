@@ -5,7 +5,7 @@ import Foundation
 import Network
 import Observation
 
-/// The phone's own key. The private half stays in the Keychain on this device.
+/// The phone's own key. The private half stays on this device: in the Keychain, or in a protected file when the app was signed without the right to use one.
 public struct DeviceIdentity: Sendable {
     private let key: P256.Signing.PrivateKey
     public var spki: Data { key.publicKey.derRepresentation }
@@ -17,10 +17,23 @@ public struct DeviceIdentity: Sendable {
         var out: CFTypeRef?
         let status = SecItemCopyMatching(query.merging([kSecReturnData: true]) { $1 } as CFDictionary, &out)
         if status == errSecSuccess, let d = out as? Data { return DeviceIdentity(key: try .init(rawRepresentation: d)) }
+        if status == errSecMissingEntitlement { return try load(file: URL.applicationSupportDirectory.appending(path: "\(service).key")) }
         guard status == errSecItemNotFound else { throw ProtocolError("IDENTITY", "The Keychain is not available (\(status)). Unlock the phone and open DenCam again.") }
         let made = DeviceIdentity()
         let added = SecItemAdd(query.merging([kSecValueData: made.key.rawRepresentation, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
+        if added == errSecMissingEntitlement { return try load(file: URL.applicationSupportDirectory.appending(path: "\(service).key")) }
         guard added == errSecSuccess else { throw ProtocolError("IDENTITY", "The Keychain refused the camera key (\(added))") }
+        return made
+    }
+
+    static func load(file: URL) throws -> DeviceIdentity {
+        if FileManager.default.fileExists(atPath: file.path) { return DeviceIdentity(key: try .init(rawRepresentation: Data(contentsOf: file))) }
+        let made = DeviceIdentity()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try made.key.rawRepresentation.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var item = file, keep = URLResourceValues()
+        keep.isExcludedFromBackup = true
+        try item.setResourceValues(keep)
         return made
     }
 
@@ -47,7 +60,9 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
 @MainActor public protocol StudioClientDelegate: AnyObject {
     var cameraName: String { get }
     var pictureRotation: Int { get }
-    var mayTransfer: Bool { get }
+    var isRecording: Bool { get }
+    /// Why a copy has to wait for the recorder, or nil.
+    var copyHold: String? { get }
     func connected()
     func received(_ frame: Frame)
     func learned(hosts: [String], port: UInt16)
@@ -217,10 +232,11 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
 
     // MARK: Transfers
 
-    func upload(session: String, clip: Clip, file: URL) {
+    /// `limit` in bytes per second applies while a recording runs.
+    func upload(session: String, clip: Clip, file: URL, limit: Int64) {
         guard uploads.insert(clip.clipId).inserted else { return }
         jobs[clip.clipId] = Task {
-            do { try await copy(session, clip, file) } catch { delegate?.log("Transfer of \(clip.file) paused: \(error.localizedDescription)") }
+            do { try await copy(session, clip, file, limit) } catch { delegate?.log("Transfer of \(clip.file) paused: \(error.localizedDescription)") }
             sockets.removeValue(forKey: clip.clipId)?.close()
             uploads.remove(clip.clipId)
             jobs[clip.clipId] = nil
@@ -230,7 +246,7 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     func cancelUpload(_ id: String) { sockets[id]?.close(); jobs[id]?.cancel() }
     func cancelUploads() { uploads.forEach(cancelUpload) }
 
-    private func copy(_ session: String, _ clip: Clip, _ url: URL) async throws {
+    private func copy(_ session: String, _ clip: Clip, _ url: URL, _ limit: Int64) async throws {
         guard let studio else { throw ProtocolError("OFFLINE", "Not paired") }
         let c = try await open("transfer", endpoints(studio), studio.fingerprint)
         sockets[clip.clipId] = c
@@ -242,8 +258,12 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
             case "UPLOAD_STATUS", "CHUNK_ACK":
                 guard let at = m.header["offset"].int, (0...clip.bytes).contains(at) else { throw ProtocolError("BAD_OFFSET", "Bad offset") }
                 if at == clip.bytes { try await c.send(Frame(["type": "UPLOAD_END", "clipId": JSON(clip.clipId)])); continue }
-                guard delegate?.mayTransfer == true, !Task.isCancelled else { throw ProtocolError("RECORDING", "Recording has priority") }
-                let (body, hash) = try await reader.read(at, Int(min(Int64(DenCam.maxChunk), clip.bytes - at)))
+                guard let delegate, !Task.isCancelled else { throw ProtocolError("RECORDING", "Recording has priority") }
+                // The recorder comes first: small pieces, a steady pace, and a stop as soon as the phone is under pressure.
+                let gentle = delegate.isRecording
+                if gentle { try await Task.sleep(for: .seconds(Double(DenCam.gentleChunk) / Double(limit))) }
+                if let why = delegate.copyHold { throw ProtocolError("RECORDER_PRIORITY", why) }
+                let (body, hash) = try await reader.read(at, Int(min(Int64(gentle ? DenCam.gentleChunk : DenCam.maxChunk), clip.bytes - at)))
                 try await c.send(Frame(["type": "CHUNK", "clipId": JSON(clip.clipId), "offset": JSON(at), "sha256": JSON(hash)], body))
             case "VERIFIED":
                 if m.header["sha256"].string == clip.sha256 { delegate?.verified(session: session, clip: clip.clipId) }

@@ -41,12 +41,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dencam.camera.CameraController
+import app.dencam.camera.Cue
 import app.dencam.camera.UiState
 import app.dencam.camera.core.PairOffer
 import app.dencam.camera.core.Protocol
 import app.dencam.camera.core.RecState
 import app.dencam.camera.core.json
 import app.dencam.camera.net.Link
+import app.dencam.camera.net.Releases
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -59,13 +61,14 @@ import kotlinx.coroutines.launch
 private enum class Tab(val label: String) { Camera("Camera"), Clips("Recordings"), Setup("Setup") }
 
 @Composable
-fun App(c: CameraController, offer: PairOffer?, setOffer: (PairOffer?) -> Unit, keepAwake: (Boolean) -> Unit, dim: (Boolean) -> Unit) {
+fun App(c: CameraController, offer: PairOffer?, setOffer: (PairOffer?) -> Unit, keepAwake: (Boolean) -> Unit, dim: (Float?) -> Unit) {
     val ui by c.ui.collectAsStateWithLifecycle()
     val settings by c.settings.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.Camera) }
     var stand by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(ui.armed) { keepAwake(ui.armed); if (!ui.armed) stand = false }
-    LaunchedEffect(stand) { dim(stand) }
+    val cue by c.cue.collectAsStateWithLifecycle()
+    LaunchedEffect(stand, cue != null) { dim(if (cue != null) 1f else if (stand) 0.01f else null) }
 
     Surface(color = Ink.base, modifier = Modifier.fillMaxSize()) {
         if (stand) StandMode(ui, settings.name, { c.stopLocal() }) { stand = false }
@@ -87,6 +90,20 @@ fun App(c: CameraController, offer: PairOffer?, setOffer: (PairOffer?) -> Unit, 
             }
         }
         if (offer != null) Approve(c, offer) { setOffer(null) }
+        cue?.let { CueScreen(c, it) }
+    }
+}
+
+/** Countdown, then a white screen for every camera and eye to see. Brightness goes back to what it was. */
+@Composable
+private fun CueScreen(c: CameraController, cue: Cue) {
+    var now by remember { mutableLongStateOf(c.mono()) }
+    LaunchedEffect(cue.at) { while (true) { withFrameMillis { }; now = c.mono() } }
+    Column(Modifier.fillMaxSize().background(if (cue.flash) Color.White else Color.Black).pointerInput(Unit) { detectTapGestures { } }, Arrangement.Center, Alignment.CenterHorizontally) {
+        if (!cue.flash) {
+            Text("${maxOf(1, (cue.at - now + 999) / 1000)}", fontSize = 160.sp, fontWeight = FontWeight.Bold)
+            Text("Sync flash", style = MaterialTheme.typography.titleLarge)
+        }
     }
 }
 
@@ -338,21 +355,41 @@ private fun ColumnScope.Setup(c: CameraController, ui: UiState) {
         val lens = c.camera.lenses.find { it.id == settings.lensId } ?: c.camera.lenses.firstOrNull { it.facing == "back" }
         Choice("Lens", lens?.name ?: "None found", c.camera.lenses.map { it.name to it.id }, idle) { id -> c.update { it.copy(lensId = id) } }
         val formats = lens?.formats.orEmpty().flatMap { f -> f.fps.flatMap { r -> f.codecs.map { k ->
-            app.dencam.camera.core.VideoFormat(f.width, f.height, r, k, (f.width * f.height / 1000 * r * (if (k == "hevc") 0.18 else 0.257)).toInt() * 1000) } } }.filter { lens?.supports(it) == true }
+            app.dencam.camera.core.VideoFormat(f.width, f.height, r, k, (f.width * f.height / 1000 * r * (if (k == "hevc") 0.18 else 0.257)).toInt() * 1000, f.range) } } }.filter { lens?.supports(it) == true }
         Choice("Format", settings.format.label, formats.map { "${it.label}, ${it.bitrate / 1_000_000} Mb/s" to it }, idle) { f -> c.update { it.copy(format = f) } }
         Choice("Extra rotation", "${settings.rotation}°", listOf(0, 90, 180, 270).map { "$it°" to it }, idle) { r -> c.update { it.copy(rotation = r) } }
+        val lengths = (listOf(30, 60, 120, 300) + settings.segmentSeconds).distinct().sorted()
+        fun length(s: Int) = if (s < 60) "$s s" else "${s / 60} min"
+        Choice("File length", length(settings.segmentSeconds), lengths.map { length(it) to it }, idle) { n -> c.update { it.copy(segmentSeconds = n) } }
+        Note("If the phone loses power, the file being written is lost. Shorter files lose less.")
         Toggle("Scratch audio", "Records the phone microphone to help line up angles", settings.audio, idle) { on -> c.update { it.copy(audio = on) } }
     }
     Panel {
         Heading("At a gig")
         Toggle("Arm when opened", "Start the camera as soon as DenCam opens. It never records by itself.", settings.autoArm, idle) { on -> c.update { it.copy(autoArm = on) } }
         Toggle("Studio may arm", "Only while DenCam is open on this phone", settings.remoteArm, idle) { on -> c.update { it.copy(remoteArm = on) } }
+        Toggle("Volume keys", "Hold volume up for 2 seconds to record, volume down to stop, while DenCam is on screen. One long vibration: recording. Two short: saved. Five: it did not work.", settings.volumeKeys, idle) { on -> c.update { it.copy(volumeKeys = on) } }
     }
     Panel { Heading("Permissions"); Permissions(c) }
     Panel {
         val context = LocalContext.current
         Heading("Diagnostics")
         Note("Version ${app.dencam.camera.BuildConfig.VERSION_NAME}, protocol ${Protocol.MAJOR}.${Protocol.MINOR}. Logs hold no video and no keys.")
+        var update by remember { mutableStateOf<String?>(null) }
+        var newer by remember { mutableStateOf(false) }
+        update?.let { Note(it) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Quiet("Check for updates") {
+                update = "Checking…"
+                scope.launch {
+                    val latest = Releases.latest()
+                    newer = latest != null && Releases.isNewer(latest, app.dencam.camera.BuildConfig.VERSION_NAME)
+                    update = if (latest == null) "The release page cannot be reached. That is normal without internet."
+                        else if (newer) "Version $latest is available. Install it over this one. Recordings and pairing stay." else "This is the newest version."
+                }
+            }
+            if (newer) Quiet("Open page") { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Releases.PAGE))) }
+        }
         Quiet("Share log") {
             val text = synchronized(c.logs) { c.logs.joinToString("\n") }
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "DenCam log"))

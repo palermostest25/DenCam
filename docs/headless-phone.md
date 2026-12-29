@@ -18,6 +18,18 @@ Install scrcpy (`brew install scrcpy`, `winget install Genymobile.scrcpy` with G
 
 Make a screen lock optional on this phone if you accept that risk, because after a restart Android needs an unlock before any app can use the camera.
 
+## Without the laptop
+
+Turn on **Setup > Volume keys**. While DenCam is open, hold a volume key for two seconds:
+
+| Key | Does | The phone vibrates |
+| --- | --- | --- |
+| up | starts recording | once, long: real frames are being written |
+| down | stops | twice, short: everything is saved |
+| either | did not work | five times, short |
+
+No vibration means DenCam did not react. Studio, if it is connected, always shows the real state.
+
 ## At a gig
 
 1. Start the phone. Connect it to the laptop by USB once and run `./headless.sh open`. Unlock, check that it says Ready, close the window, unplug.

@@ -84,9 +84,30 @@ struct RootView: View {
             }
         }
         .foregroundStyle(Ink.text)
-        .fullScreenCover(isPresented: $stand) { StandMode { stand = false } }
+        .overlay { if !stand, let cue = c.cue { CueScreen(cue: cue) } }
+        .fullScreenCover(isPresented: $stand) { StandMode { stand = false }.overlay { if let cue = c.cue { CueScreen(cue: cue) } } }
         .sheet(item: Binding(get: { stand || !c.settings.onboarded ? nil : offer.map(Offered.init) }, set: { if $0 == nil { offer = nil } })) { Approve(offer: $0.offer) }
         .onChange(of: c.armed, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on; if !on { stand = false } }
+    }
+}
+
+/// Countdown, then a white screen for every camera and eye to see. Brightness goes back to what it was.
+struct CueScreen: View {
+    let cue: Cue
+    @State private var before: CGFloat?
+    private var screen: UIScreen? { UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+            VStack(spacing: 8) {
+                Text("\(max(1, Int((Double(cue.at - Mono.now) / 1000).rounded(.up))))").font(.system(size: 160, weight: .bold, design: .rounded)).monospacedDigit()
+                Text("Sync flash").font(.title2)
+            }.opacity(cue.flash ? 0 : 1)
+        }
+        .foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity).background(cue.flash ? .white : .black).ignoresSafeArea()
+        .accessibilityIdentifier("SyncCue")
+        .onAppear { before = screen?.brightness; screen?.brightness = 1 }
+        .onDisappear { if let before { screen?.brightness = before } }
     }
 }
 

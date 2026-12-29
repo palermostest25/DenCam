@@ -21,6 +21,19 @@ static class MasterAudio
         return [.. all];
     }
 
+    /// <summary>Path and length of the imported DJ recording, or null when there is none within reach.</summary>
+    public static (string Path, double Length)? Measure(Core.Studio core, SessionRecord s)
+    {
+        if (s.MasterAudio == null) return null;
+        try
+        {
+            var path = core.Destination.Resolve(s.Folder, "audio", s.MasterAudio);
+            using WaveStream reader = Path.GetExtension(path).ToLowerInvariant() is ".aif" or ".aiff" ? new AiffFileReader(path) : new MediaFoundationReader(path);
+            return (path, reader.TotalTime.TotalMilliseconds);
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException or IOException) { return null; }
+    }
+
     static IEnumerable<float> Mono(ISampleProvider p)
     {
         var channels = p.WaveFormat.Channels;

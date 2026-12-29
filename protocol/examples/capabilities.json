@@ -1,6 +1,13 @@
 {
   "type": "CAPABILITIES",
   "microphone": true,
+  "features": [
+    "cue",
+    "copy-while-recording",
+    "segment-length",
+    "live-preview",
+    "diagnostics"
+  ],
   "limitations": [
     "Simulated camera: no real footage"
   ],
@@ -28,11 +35,15 @@
           "width": 3840,
           "height": 2160,
           "fps": [
-            30
+            30,
+            60
           ],
           "codecs": [
-            "h264",
             "hevc"
+          ],
+          "dynamicRanges": [
+            "sdr",
+            "hlg"
           ]
         }
       ]

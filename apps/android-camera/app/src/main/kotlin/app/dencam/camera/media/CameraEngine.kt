@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -37,7 +38,7 @@ import kotlinx.serialization.json.JsonObject
 
 class PreviewFrame(val jpeg: ByteArray, val width: Int, val height: Int, val monoMs: Long)
 
-class LensFormat(val width: Int, val height: Int, val fps: List<Int>, val codecs: List<String>)
+class LensFormat(val width: Int, val height: Int, val fps: List<Int>, val codecs: List<String>, val range: String? = null)
 class Lens(val id: String, val name: String, val facing: String, val zoom: Range<Float>, val sensorOrientation: Int, val formats: List<LensFormat>, private val c: CameraCharacteristics) {
     val afModes: IntArray get() = c[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES] ?: intArrayOf()
     val afRegions get() = (c[CameraCharacteristics.CONTROL_MAX_REGIONS_AF] ?: 0) > 0
@@ -49,10 +50,10 @@ class Lens(val id: String, val name: String, val facing: String, val zoom: Range
     val awb: List<String> get() = (c[CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES] ?: intArrayOf()).toList().mapNotNull { m -> WB.entries.find { it.value == m }?.key }
     val videoStabilisation get() = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON in (c[CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES] ?: intArrayOf())
 
-    fun supports(f: VideoFormat) = formats.any { it.width == f.width && it.height == f.height && f.fps in it.fps && f.codec in it.codecs } && SegmentRecorder.findEncoder(f) != null
+    fun supports(f: VideoFormat) = formats.any { it.width == f.width && it.height == f.height && f.fps in it.fps && f.codec in it.codecs && it.range == f.dynamicRange } && SegmentRecorder.findEncoder(f) != null
 
     fun json(): JsonObject = json("id" to id, "name" to name, "facing" to facing, "minZoom" to zoom.lower, "maxZoom" to zoom.upper,
-        "formats" to formats.map { json("width" to it.width, "height" to it.height, "fps" to it.fps, "codecs" to it.codecs) })
+        "formats" to formats.map { json("width" to it.width, "height" to it.height, "fps" to it.fps, "codecs" to it.codecs, "dynamicRanges" to listOf(it.range ?: "sdr")) })
 }
 
 val WB = linkedMapOf(
@@ -110,11 +111,18 @@ class CameraEngine(context: Context, private val onFailure: (code: String, messa
         val map = c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP] ?: return@mapNotNull null
         val ranges = c[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty()
         val sizes = map.getOutputSizes(MediaCodec::class.java).orEmpty().toSet()
-        val formats = listOf(Size(1920, 1080), Size(3840, 2160), Size(1280, 720)).filter { it in sizes }.mapNotNull { size ->
+        val hlg = c[CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES]?.takeIf { DynamicRangeProfiles.HLG10 in it.supportedProfiles }
+            ?.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10)?.let { it.isEmpty() || DynamicRangeProfiles.STANDARD in it } == true
+        val formats = listOf(Size(1920, 1080), Size(3840, 2160), Size(1280, 720)).filter { it in sizes }.flatMap { size ->
             val min = map.getOutputMinFrameDuration(MediaCodec::class.java, size)
             val rates = listOf(24, 25, 30, 60).filter { f -> ranges.any { it.lower == f && it.upper == f } && min <= 1_010_000_000L / f }
             val codecs = listOf("h264", "hevc").filter { k -> rates.any { SegmentRecorder.findEncoder(VideoFormat(size.width, size.height, it, k, 16_000_000)) != null } }
-            if (rates.isEmpty() || codecs.isEmpty()) null else LensFormat(size.width, size.height, rates, codecs)
+            // HDR is a format of its own, and only where the camera can feed the ordinary preview at the same time.
+            val hdr = if (hlg) rates.filter { SegmentRecorder.findEncoder(VideoFormat(size.width, size.height, it, "hevc", 16_000_000, "hlg")) != null } else emptyList()
+            listOfNotNull(
+                if (rates.isEmpty() || codecs.isEmpty()) null else LensFormat(size.width, size.height, rates, codecs),
+                if (hdr.isEmpty()) null else LensFormat(size.width, size.height, hdr, listOf("hevc"), "hlg"),
+            )
         }
         if (formats.isEmpty()) {
             android.util.Log.w("DenCam", "Camera $id skipped: sizes=${sizes.associateWith { map.getOutputMinFrameDuration(MediaCodec::class.java, it) }} ranges=${ranges.toList()} encoder720=${SegmentRecorder.findEncoder(VideoFormat(1280, 720, 30, "h264", 16_000_000))}")
@@ -131,10 +139,10 @@ class CameraEngine(context: Context, private val onFailure: (code: String, messa
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun open(lens: Lens, fps: Int, encoder: Surface?, controls: Controls) {
+    suspend fun open(lens: Lens, format: VideoFormat, encoder: Surface?, controls: Controls) {
         close()
         this.lens = lens
-        this.fps = fps
+        fps = format.fps
         this.encoder = encoder
         this.controls = controls
         recording = false
@@ -159,7 +167,12 @@ class CameraEngine(context: Context, private val onFailure: (code: String, messa
         device = camera
         val outputs = listOfNotNull(
             OutputConfiguration(r.surface).apply { timestampBase = OutputConfiguration.TIMESTAMP_BASE_MONOTONIC },
-            encoder?.let { OutputConfiguration(it).apply { timestampBase = OutputConfiguration.TIMESTAMP_BASE_MONOTONIC } },
+            encoder?.let {
+                OutputConfiguration(it).apply {
+                    timestampBase = OutputConfiguration.TIMESTAMP_BASE_MONOTONIC
+                    if (format.dynamicRange == "hlg") dynamicRangeProfile = DynamicRangeProfiles.HLG10
+                }
+            },
         )
         session = suspendCancellableCoroutine { cont ->
             val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor, object : CameraCaptureSession.StateCallback() {

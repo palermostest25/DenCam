@@ -67,10 +67,17 @@ public sealed class Camera(PairedCamera paired)
     public long PreviewAt { get; private set; }
     public int PreviewRotation { get; private set; }
     public long PreviewCount { get; private set; }
+    /// <summary>Open framing views of this camera; each asks the phone for the better picture.</summary>
+    internal int Viewers;
+    /// <summary>OBS is reading this picture until then.</summary>
+    internal long LiveUntil, PreviewAskedAt;
 
     public bool Connected => Control != null;
     public string RecState => State.Str("state") ?? "OFFLINE";
     public bool Busy => RecState is "START_PENDING" or "RECORDING" or "STOP_PENDING" or "FINALISING";
+    public bool Armed => State.Bool("armed") == true;
+    /// <summary>Functions newer than protocol 1.0 are used only when the phone lists them.</summary>
+    public bool Can(string feature) => Capabilities.Arr("features").Strings().Contains(feature);
     public string? SessionId => State.Str("sessionId");
 
     public LinkState Link(long now) => !Connected || now - LastHeard > 12_000 ? LinkState.Offline : now - LastHeard > 5_000 ? LinkState.Stale : LinkState.Online;

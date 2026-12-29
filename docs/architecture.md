@@ -56,6 +56,14 @@ The destination is recognised by a marker file with a random ID, not by its path
   audio/dj-master.wav
 ```
 
+**During a recording** copying is off by default. When it is on, Studio asks only for finished files, and the phone decides. It sends pieces of at most 512 KiB at a limited rate, and refuses while it is hot, low on battery, starting or stopping, or if a frame was dropped in the last minute.
+
+## Editors and OBS
+
+The export builds one timeline from `session.json` and the verified copies: angles as tracks or a multicam clip, the DJ recording, markers for the sync cue and for gaps. It writes FCPXML and Premiere XML into `exports/` and never touches the footage.
+
+Studio talks to OBS over its own WebSocket. Pictures for OBS are the previews, served on `127.0.0.1` with a random key in the address. Neither OBS nor the picture feed can delay or stop a recording.
+
 ## Aligning with the DJ recording
 
 Both sounds are reduced to a loudness-change curve at 200 values per second. The first three minutes of a camera are compared with the whole master by cross-correlation.

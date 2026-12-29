@@ -7,9 +7,9 @@ import Crypto
 
 /// DenCam protocol v1. Normative text: docs/protocol-v1.md
 public enum DenCam {
-    public static let major: Int64 = 1, minor: Int64 = 0
+    public static let major: Int64 = 1, minor: Int64 = 1
     public static let defaultPort: UInt16 = 47800
-    public static let maxChunk = 4 * 1024 * 1024
+    public static let maxChunk = 4 * 1024 * 1024, gentleChunk = 512 * 1024
     public static let serviceType = "_dencam._tcp"
     public static let codeAlphabet = Array("23456789ABCDEFGHJKMNPQRSTVWXYZ")
 
@@ -155,13 +155,21 @@ public enum RecState: String, CaseIterable, Codable, Sendable {
 
 public struct VideoFormat: Codable, Equatable, Hashable, Sendable {
     public var width: Int, height: Int, fps: Int, codec: String, bitrate: Int
-    public init(width: Int, height: Int, fps: Int, codec: String, bitrate: Int) { self.width = width; self.height = height; self.fps = fps; self.codec = codec; self.bitrate = bitrate }
+    /// `hlg` or `log`; nil is ordinary SDR.
+    public var dynamicRange: String?
+    public init(width: Int, height: Int, fps: Int, codec: String, bitrate: Int, dynamicRange: String? = nil) {
+        self.width = width; self.height = height; self.fps = fps; self.codec = codec; self.bitrate = bitrate
+        self.dynamicRange = dynamicRange == "sdr" ? nil : dynamicRange
+    }
     public static let standard = VideoFormat(width: 1920, height: 1080, fps: 30, codec: "h264", bitrate: 16_000_000)
     public init?(_ j: JSON) {
         guard let w = j["width"].int, let h = j["height"].int, let f = j["fps"].int, let c = j["codec"].string, let b = j["bitrate"].int else { return nil }
-        self.init(width: Int(w), height: Int(h), fps: Int(f), codec: c, bitrate: Int(b))
+        self.init(width: Int(w), height: Int(h), fps: Int(f), codec: c, bitrate: Int(b), dynamicRange: j["dynamicRange"].string)
     }
-    public func json(audio: Bool) -> JSON { ["width": JSON(width), "height": JSON(height), "fps": JSON(fps), "codec": JSON(codec), "bitrate": JSON(bitrate), "audio": JSON(audio)] }
-    public var label: String { "\(height == 2160 ? "4K" : "\(height)p")\(fps) \(codec == "hevc" ? "HEVC" : "H.264")" }
+    public func json(audio: Bool) -> JSON {
+        ["width": JSON(width), "height": JSON(height), "fps": JSON(fps), "codec": JSON(codec), "bitrate": JSON(bitrate), "dynamicRange": JSON(dynamicRange ?? "sdr"), "audio": JSON(audio)]
+    }
+    public var label: String { "\(height == 2160 ? "4K" : "\(height)p")\(fps) \(codec == "hevc" ? "HEVC" : "H.264")\(dynamicRange.map { $0 == "hlg" ? " HDR" : " Log" } ?? "")" }
+    public func same(as o: VideoFormat) -> Bool { (width, height, fps, codec, dynamicRange) == (o.width, o.height, o.fps, o.codec, o.dynamicRange) }
     public static func bitrate(width: Int, height: Int, fps: Int, codec: String) -> Int { Int(Double(width * height * fps) * (codec == "hevc" ? 0.18 : 0.257)) }
 }

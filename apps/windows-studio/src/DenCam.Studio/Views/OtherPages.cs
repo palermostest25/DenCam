@@ -43,7 +43,7 @@ public abstract partial class ListPage : Page, IRefresh
     {
         var b = new Button { Content = text };
         if (id != null) AutomationProperties.SetAutomationId(b, id);
-        b.Click += async (_, _) => { b.IsEnabled = false; try { await action(); } finally { b.IsEnabled = true; } };
+        b.Click += async (_, _) => { (b.IsEnabled, b.Tag) = (false, "busy"); try { await action(); } finally { (b.IsEnabled, b.Tag) = (true, null); } };
         return b;
     }
     protected static void Reveal(string path) => Process.Start(new ProcessStartInfo("explorer.exe", File.Exists(path) ? $"/select,\"{path}\"" : $"\"{path}\"") { UseShellExecute = false });
@@ -116,6 +116,12 @@ public sealed partial class SessionsPage : ListPage
                 if (await picker.PickSingleFileAsync() is { } f) await Ui.Tell("DJ recording", await MasterAudio.ImportAsync(Core, s, f.Path));
             }),
             Button("Line up angles", async () => await Ui.Tell("Audio alignment", await MasterAudio.AlignAsync(Core, s))),
+            Button("Export for editing", async () =>
+            {
+                var r = await Core.ExportForEditorsAsync(s, await Task.Run(() => MasterAudio.Measure(Core, s)));
+                if (r.Folder == null) await Ui.Tell("Export for editing", r.Message);
+                else if (await Ui.Confirm("Export for editing", r.Message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.\n\nLine up the angles first; the files use those offsets.", "Show in Explorer", "Close")) Reveal(r.Folder);
+            }, "ExportForEditing"),
             Button("Show in Explorer", async () => { if (folder != null && Directory.Exists(folder)) Reveal(folder); else await Ui.Tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected."); }));
         return Panel(Text(s.Name, bold: true), Text($"{s.Started.LocalDateTime:f}{(s.Active ? ", recording now" : "")}", "Muted"), rows,
             Text(s.MasterAudio == null ? "Master audio: not imported. Record your set in Rekordbox, then import the file here." : $"Master audio: {s.MasterAudio}", "Muted"), actions);
@@ -208,18 +214,112 @@ public sealed partial class SettingsPage : ListPage
         void Save() => Core.SaveSettings();
         ToggleSwitch Toggle(string header, bool on, Action<bool> set) { var t = new ToggleSwitch { Header = header, IsOn = on }; t.Toggled += (_, _) => { set(t.IsOn); Save(); }; return t; }
         NumberBox Number(string header, double value, double min, double max, Action<int> set) { var n = new NumberBox { Header = header, Value = value, Minimum = min, Maximum = max, Width = 260, HorizontalAlignment = HorizontalAlignment.Left, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline }; n.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) { set((int)e.NewValue); Save(); } }; return n; }
+        var shortcuts = new ToggleSwitch { Header = "Global shortcuts", IsOn = s.Shortcuts };
+        shortcuts.Toggled += async (_, _) =>
+        {
+            if (shortcuts.IsOn == s.Shortcuts) return;
+            var ok = Hotkeys.Set(shortcuts.IsOn);
+            s.Shortcuts = ok && shortcuts.IsOn;
+            Save();
+            if (ok) return;
+            shortcuts.IsOn = false;
+            await Ui.Tell("Shortcuts are taken", "Another app already uses one of these combinations.");
+        };
         var name = new TextBox { Header = "Studio name", Text = s.Name, MaxLength = 40, Width = 320, HorizontalAlignment = HorizontalAlignment.Left };
         name.LostFocus += (_, _) => { if (name.Text.Trim().Length > 0 && name.Text != s.Name) { s.Name = name.Text.Trim(); Save(); App.Advertise(); } };
         Body.Children.Add(Panel(Text("Studio", bold: true), name, Text($"Studio ID {Protocol.ShortFingerprint(Core.Identity.Fingerprint)}", "Muted"),
             Number("Network port (applies after restart)", s.Port, 1024, 65535, v => s.Port = v), Text($"In use now: {Core.Port}. Phones that lose the port find it again through discovery or by pairing.", "Muted")));
         Body.Children.Add(Panel(Text("Recording", bold: true), Number("Planned length in minutes", s.PlannedMinutes, 5, 720, v => s.PlannedMinutes = v),
-            Text("Used to check that every phone has enough storage before you start.", "Muted"), Toggle("Sound for critical alerts", s.AlertSound, v => s.AlertSound = v)));
+            Text("Used to check that every phone has enough storage before you start.", "Muted"), Toggle("Short tone with the sync cue, played by the phones", s.CueSound, v => s.CueSound = v), shortcuts, Text(Hotkeys.Help, "Muted")));
+        Body.Children.Add(Panel(Text("Alerts", bold: true), Toggle("Sound for critical alerts", s.AlertSound, v => s.AlertSound = v), Toggle("No Windows notifications for warnings", s.MuteWarnings, v => s.MuteWarnings = v),
+            Number("Battery warning below (%)", s.BatteryWarning, 10, 80, v => s.BatteryWarning = v), Number("Battery critical below (%)", s.BatteryCritical, 5, 50, v => s.BatteryCritical = v),
+            Number("Storage warning when fewer minutes are left beyond the planned length", s.StorageMargin, 5, 120, v => s.StorageMargin = v), Text("Critical problems always show in the window and as a notification.", "Muted")));
         Body.Children.Add(Panel(Text("Copying", bold: true), Toggle("Copy footage automatically after a session", s.AutoTransfer, v => s.AutoTransfer = v),
             Number("Phones copying at the same time", s.ParallelTransfers, 1, 4, v => s.ParallelTransfers = v), Button("Choose footage folder", async () => { await Ui.ChooseDestination(); })));
-        var update = Text($"Version {App.Version}", "Muted");
-        Body.Children.Add(Panel(Text("Updates", bold: true), update, Toggle("Check when this page opens", s.CheckForUpdates, v => s.CheckForUpdates = v),
-            new HyperlinkButton { Content = "Open the releases page", NavigateUri = new(Updates.Page) }, Text("DenCam never updates or restarts itself.", "Muted")));
-        if (s.CheckForUpdates && !Core.Working) Loaded += async (_, _) => { if (await Updates.NewerAsync() is { } v) update.Text = $"Version {App.Version}. Version {v} is available. Install it before your next gig, not at it."; };
+        CopyDuring(s, Save);
+        ObsPanel(s, Save, Toggle);
+        UpdatePanel(s, Toggle("Check when this page opens", s.CheckForUpdates, v => s.CheckForUpdates = v));
+    }
+
+    void CopyDuring(StudioSettings s, Action save)
+    {
+        var limit = new ComboBox { Header = "At most, per phone", Width = 260 };
+        foreach (var v in new SortedSet<int> { 1, 3, 6, 12, s.CopyLimitMBps }) limit.Items.Add(new ComboBoxItem { Content = $"{v * 8} Mb/s", Tag = v });
+        limit.SelectedItem = limit.Items.First(i => (int)((ComboBoxItem)i).Tag == s.CopyLimitMBps);
+        limit.SelectionChanged += (_, _) => { s.CopyLimitMBps = (int)((ComboBoxItem)limit.SelectedItem).Tag; save(); };
+        var on = new ToggleSwitch { Header = "Copy finished files during a recording", IsOn = s.CopyWhileRecording };
+        limit.IsEnabled = s.CopyWhileRecording;
+        on.Toggled += (_, _) => { limit.IsEnabled = s.CopyWhileRecording = on.IsOn; save(); };
+        Body.Children.Add(Panel(on, limit, Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame. Try it for a full set length before you rely on it.", "Muted")));
+    }
+
+    readonly TextBlock obsStatus = Text("");
+    readonly List<(Button Button, Func<bool> On)> live = [];
+
+    void ObsPanel(StudioSettings s, Action save, Func<string, bool, Action<bool>, ToggleSwitch> toggle)
+    {
+        var host = new TextBox { Header = "Address", Text = s.Obs.Host, Width = 180 };
+        var port = new NumberBox { Header = "Port", Value = s.Obs.Port, Minimum = 1, Maximum = 65535, Width = 100 };
+        var password = new PasswordBox { Header = "Password", Password = Core.ObsPassword, Width = 200 };
+        var on = toggle("Connect to OBS", s.Obs.Enabled, v => { s.Obs.Enabled = v; App.ApplyObs(); });
+        AutomationProperties.SetAutomationId(on, "ObsEnabled");
+        AutomationProperties.SetAutomationId(obsStatus, "ObsStatus");
+        var apply = Button("Apply", () => { s.Obs.Host = host.Text.Trim(); if (!double.IsNaN(port.Value)) s.Obs.Port = (int)port.Value; Core.ObsPassword = password.Password; App.ApplyObs(); return Task.CompletedTask; });
+        apply.VerticalAlignment = VerticalAlignment.Bottom;
+        var scenes = Button("Add scenes to OBS", async () => await Ui.Tell("OBS scenes", await App.Obs.AddScenesAsync(Core.Cameras.Select(c => (c.Name, App.Feed.Url(c))))));
+        var copy = new DropDownButton { Content = "Copy address" };
+        var menu = new MenuFlyout();
+        menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear();
+            foreach (var c in Core.Cameras)
+            {
+                var item = new MenuFlyoutItem { Text = c.Name };
+                item.Click += (_, _) => { var data = new Windows.ApplicationModel.DataTransfer.DataPackage(); data.SetText(App.Feed.Url(c)); Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data); };
+                menu.Items.Add(item);
+            }
+        };
+        copy.Flyout = menu;
+        live.Add((scenes, () => App.Obs.State == ObsState.Connected && s.PictureFeed));
+        var feed = toggle("Offer camera pictures to OBS on this PC", s.PictureFeed, v => { s.PictureFeed = v; copy.IsEnabled = v; App.ApplyObs(); });
+        copy.IsEnabled = s.PictureFeed;
+        Body.Children.Add(Panel(Text("OBS Studio", bold: true),
+            Text("Optional. Controls OBS on this PC or in your network, and gives it your camera pictures for a live stream. In OBS, turn on Tools > WebSocket Server Settings and copy the password from there.", "Muted"),
+            on, Row(host, port, password, apply), obsStatus, toggle("Start and stop the OBS recording together with the cameras", s.Obs.FollowRecording, v => s.Obs.FollowRecording = v), feed,
+            Text("These are preview pictures, up to 1280 × 720. The full-quality recording stays on the phones and does not depend on them. Only programs on this PC can read them.", "Muted"), Row(scenes, copy),
+            Text("Or add a Browser source in OBS yourself and paste the address, 1920 × 1080.", "Muted")));
+        Refresh();
+    }
+
+    void UpdatePanel(StudioSettings s, ToggleSwitch auto)
+    {
+        Release? newer = null;
+        TextBlock version = Text(""), status = Text("", "Muted");
+        void Show()
+        {
+            version.Text = $"Version {App.Version}." + (newer == null ? "" : $" Version {newer.Version} is available. Install it before your next gig, not at it.");
+            version.Foreground = App.Brush(newer == null ? "Muted" : "Warn");
+        }
+        async Task Check(bool loud)
+        {
+            var r = await Release.LatestAsync();
+            newer = r?.IsNewer(App.Version) == true ? r : null;
+            if (loud) status.Text = r == null ? "The release page cannot be reached." : newer == null ? "This is the newest version." : "";
+            Show();
+        }
+        var get = Button("Download and install", () => newer == null ? Task.CompletedTask : Updater.Install(newer, t => status.Text = t));
+        live.Add((get, () => newer != null && !Core.RecordingNow && !Core.Working));
+        Show();
+        Body.Children.Add(Panel(Text("Updates", bold: true), version, status, Row(Button("Check now", () => Check(true), "CheckNow"), get, new HyperlinkButton { Content = "Open the releases page", NavigateUri = new(Release.Page) }), auto,
+            Text("DenCam never installs or restarts anything by itself.", "Muted")));
+        if (s.CheckForUpdates && !Core.Working) Loaded += async (_, _) => await Check(false);
+    }
+
+    public override void Refresh()
+    {
+        obsStatus.Text = Core.Settings.Obs.Enabled ? App.ObsText : "";
+        obsStatus.Foreground = App.Brush(App.Obs.State == ObsState.Connected ? "Ok" : "Warn");
+        foreach (var (b, on) in live) b.IsEnabled = on() && b.Tag == null;
     }
 }
 
@@ -233,7 +333,7 @@ public sealed partial class DiagnosticsPage : ListPage
     {
         Body.Children.Add(Panel(Text("A camera does not connect?", bold: true), network, Text(
             "1. Phone and computer must be on the same Wi-Fi network.\n2. Some routers isolate wireless clients (AP or client isolation, guest networks). Then nothing can connect, even by address. Turn isolation off or use another router.\n" +
-            "3. If Windows asks, allow DenCam Studio on private networks. Set the camera Wi-Fi to Private in Windows network settings.\n4. If only discovery is blocked, pair by hand with the address above.", "Muted"), Row(Button("Save report", Save))));
+            "3. If Windows asks, allow DenCam Studio on private networks. Set the camera Wi-Fi to Private in Windows network settings.\n4. If only discovery is blocked, pair by hand with the address above.", "Muted"), Row(Button("Save report with phone logs", Save))));
         Body.Children.Add(Panel(log));
         Refresh();
     }
@@ -242,7 +342,7 @@ public sealed partial class DiagnosticsPage : ListPage
     {
         var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(App.Window.AppWindow.Id) { SuggestedFileName = $"DenCam-report-{DateTime.Now:yyyyMMdd-HHmm}" };
         picker.FileTypeChoices.Add("Text", [".txt"]);
-        if (await picker.PickSaveFileAsync() is { } f) await File.WriteAllTextAsync(f.Path, Core.Diagnostics(App.Version));
+        if (await picker.PickSaveFileAsync() is { } f) await File.WriteAllTextAsync(f.Path, await Core.ReportAsync(App.Version));
     }
 
     public override void Refresh()

@@ -20,9 +20,13 @@
                         <Button.KeyboardAccelerators><KeyboardAccelerator Modifiers="Control" Key="R" /></Button.KeyboardAccelerators>
                     </Button>
                 </StackPanel>
-                <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="24">
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="24">
                     <HyperlinkButton x:Name="DestinationButton" Padding="0" Click="ChooseDestination" />
                     <TextBlock x:Name="NetworkText" Style="{StaticResource Quiet}" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel x:Name="Tools" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <DropDownButton x:Name="SetupsButton" Content="Setups" ToolTipService.ToolTip="Lens, zoom and format of every camera, saved for next time" AutomationProperties.AutomationId="Setups"><DropDownButton.Flyout><MenuFlyout x:Name="SetupsMenu" Opening="FillSetups" /></DropDownButton.Flyout></DropDownButton>
+                    <Button x:Name="CueButton" Content="Sync cue" Click="Cue" AutomationProperties.AutomationId="SyncCue" />
                 </StackPanel>
             </Grid>
         </Border>

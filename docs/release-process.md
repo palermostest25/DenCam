@@ -34,7 +34,7 @@ keyPassword=…
 
 ### iPhone
 
-Signing happens on the owner's Mac: see [Installation](installation.md#iphone). Before a gig season, sign again and note the new date.
+The release adds `ios-source.json`, which Feather and AltStore read. Signing happens on the owner's iPhone or Mac: see [Installation](installation.md#iphone). Before a gig season, sign again and note the new date.
 
 ### macOS
 

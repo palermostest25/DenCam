@@ -154,6 +154,95 @@ final class EndToEndTests: XCTestCase {
         XCTAssertTrue(rig.studio.transferList.allSatisfy { $0.path!.hasPrefix(mount) })
     }
 
+    @MainActor func testCopyingDuringARecordingGivesWayToTheRecorder() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        rig.studio.settings.copyWhileRecording = true
+        rig.studio.settings.copyLimitMBps = 20
+        try await rig.startSim(2, "--segment", "1", "--clip-bytes", "3000000", "--fault", "2:hot")
+        let s = await rig.studio.record("Live copy", rig.studio.cameras), (cool, hot) = (rig.studio.cameras[0], rig.studio.cameras[1])
+        try await rig.until("copied while recording", 30) { rig.studio.transferList.contains { $0.deviceId == cool.deviceId && $0.state == .verified } }
+        XCTAssertEqual(cool.recState, .recording)
+        XCTAssertTrue(rig.studio.recordingNow)
+        try await rig.until("held", 10) { rig.studio.transferList.contains { $0.deviceId == hot.deviceId && $0.detail.contains("The phone is hot") } }
+        XCTAssertFalse(rig.studio.transferList.contains { $0.deviceId == hot.deviceId && [.verified, .active, .failed].contains($0.state) })
+
+        let cue = await rig.studio.syncCue(sound: true)
+        XCTAssertEqual(cue.components(separatedBy: "flashed").count, 3, cue)
+        XCTAssertEqual(rig.studio.sessions[s.id]?.cues?.count, 1)
+        XCTAssertGreaterThan(rig.studio.sessions[s.id]?.cues?.first ?? 0, 3000)
+
+        await rig.studio.stop()
+        try await rig.until("everything verified after the stop", 60) { rig.studio.transferList.allSatisfy { $0.state == .verified } }
+        let e = await rig.studio.exportForEditors(s.id, master: nil)
+        let names = try FileManager.default.contentsOfDirectory(atPath: XCTUnwrap(e.folder).path).sorted()
+        XCTAssertEqual(names, ["final-cut-multicam.fcpxml", "premiere.xml", "resolve-timeline.fcpxml"])
+        let report = await rig.studio.report(version: "t")
+        XCTAssertTrue(report.contains("Sim 1: simulated log line"))
+    }
+
+    @MainActor func testSavedSetupReturnsEveryCameraToItsOwnFormat() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.startSim(2)
+        let (a, b) = (rig.studio.cameras[0], rig.studio.cameras[1]), hdr = VideoFormat(width: 3840, height: 2160, fps: 30, codec: "hevc", bitrate: 45_000_000, dynamicRange: "hlg")
+        await rig.studio.command(a, "SET_FORMAT", hdr.json(audio: true))
+        try await rig.until("format reported", 5) { VideoFormat(a.state?["format"] ?? .null) == hdr }
+        rig.studio.saveSetup("Hub")
+        await rig.studio.command(a, "SET_FORMAT", VideoFormat.standard.json(audio: true))
+        try await rig.until("changed", 5) { VideoFormat(a.state?["format"] ?? .null) == .standard }
+        let result = await rig.studio.apply(rig.studio.settings.setups[0])
+        XCTAssertTrue(result.contains("4K30 HEVC HDR"), result)
+        try await rig.until("restored", 5) { VideoFormat(a.state?["format"] ?? .null) == hdr && VideoFormat(b.state?["format"] ?? .null) == .standard }
+    }
+
+    @MainActor func testObsRemoteControlAndPictureFeed() async throws {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = [ProcessInfo.processInfo.environment["DENCAM_PYTHON"] ?? "python3", "-u", Repo.root.appendingPathComponent("tools/dencam_ref/fake_obs.py").path]
+        p.standardOutput = out
+        try p.run()
+        defer { p.terminate() }
+        let line = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self), port = try XCTUnwrap(UInt16(line.split(whereSeparator: \.isWhitespace).last ?? ""))
+        let rig = try await Rig(), obs = ObsLink()
+        defer { obs.disconnect(); rig.close() }
+        obs.connect(host: "127.0.0.1", port: port, password: "wrong")
+        try await rig.until("password refused", 10) { obs.state == .failed("OBS refused the password") }
+        obs.connect(host: "127.0.0.1", port: port, password: "secret")
+        try await rig.until("connected", 10) { obs.state == .connected }
+        let on = await obs.record(true)
+        XCTAssertTrue(on.ok)
+        try await rig.until("recording event", 5) { obs.recording }
+        let live = await obs.stream(true), off = await obs.record(false)
+        XCTAssertTrue(live.ok && off.ok)
+        try await rig.until("events", 5) { obs.streaming && !obs.recording }
+
+        try await rig.startSim(1)
+        rig.studio.settings.feedPort = 0
+        let feed = PictureFeed(studio: rig.studio), camera = rig.studio.cameras[0]
+        feed.start()
+        defer { feed.stop() }
+        try await rig.until("feed", 5) { feed.port != 0 }
+        let added = await obs.addScenes([(camera.name, feed.url(camera))]), again = await obs.addScenes([(camera.name, feed.url(camera))])
+        XCTAssertTrue(added.contains("scene added"), added)
+        XCTAssertTrue(again.contains("already there"), again)
+        let page = try await URLSession.shared.data(from: URL(string: feed.url(camera))!)
+        XCTAssertTrue(String(decoding: page.0, as: UTF8.self).contains("<canvas>"))
+        var seen: Set<String> = []
+        for _ in 0..<5 {
+            let (jpeg, r) = try await URLSession.shared.data(from: URL(string: feed.url(camera) + "frame?after=\(seen.max { Int($0)! < Int($1)! } ?? "0")")!)
+            let h = r as! HTTPURLResponse
+            guard h.statusCode == 200 else { continue }
+            XCTAssertTrue(jpeg.starts(with: [0xFF, 0xD8]))
+            seen.insert(h.value(forHTTPHeaderField: "X-Seq")!)
+        }
+        XCTAssertGreaterThan(seen.count, 2)
+        try await rig.until("faster picture requested", 8) { camera.state?["preview"]["mode"].string == "live" }
+        let wrong = try await URLSession.shared.data(from: URL(string: feed.url(camera).replacingOccurrences(of: rig.studio.settings.feedToken, with: String(repeating: "0", count: 32)))!)
+        XCTAssertEqual((wrong.1 as! HTTPURLResponse).statusCode, 404)
+        try await rig.until("back to the small picture", 12) { camera.state?["preview"]["mode"].string == "grid" }
+    }
+
     @MainActor func testRevokedCameraIsRefused() async throws {
         let rig = try await Rig()
         defer { rig.close() }

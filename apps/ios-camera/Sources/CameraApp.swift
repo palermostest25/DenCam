@@ -39,6 +39,20 @@ let signedUntil: Date? = {
         id = UIApplication.shared.beginBackgroundTask(withName: "Finish the last segment") { MainActor.assumeIsolated { end() } }
         return { MainActor.assumeIsolated { end() } }
     }
+
+    /// 1 kHz for 150 ms, prepared once. It uses the audio session the camera already runs, so nothing is reconfigured during a take.
+    private lazy var tone: AVAudioPlayer? = {
+        let rate = 44_100, count = rate * 15 / 100
+        var wav = Data("RIFF".utf8)
+        func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { wav.append(contentsOf: $0) } }
+        func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { wav.append(contentsOf: $0) } }
+        u32(36 + count * 2); wav.append(Data("WAVEfmt ".utf8)); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16); wav.append(Data("data".utf8)); u32(count * 2)
+        for i in 0..<count { withUnsafeBytes(of: Int16(28_000 * sin(Double(i) * 2 * .pi * 1000 / Double(rate))).littleEndian) { wav.append(contentsOf: $0) } }
+        let p = try? AVAudioPlayer(data: wav)
+        p?.prepareToPlay()
+        return p
+    }()
+    func beep() { tone?.currentTime = 0; tone?.play() }
 }
 
 @MainActor @Observable final class AppModel {

@@ -1,3 +1,4 @@
+import AVFoundation
 import DenCamCore
 import DenCamStudioKit
 import SwiftUI
@@ -40,6 +41,16 @@ private struct SessionCard: View {
                     await work("DJ recording") { await MasterAudio.importFile(studio, session.id, u) }
                 } }
                 Button("Line up angles") { Task { await work("Audio alignment") { await MasterAudio.align(studio, session.id) } } }
+                Button("Export for editing") { Task {
+                    working = true
+                    var master: (path: String, length: Double)?
+                    if let file = session.masterAudio, let u = try? studio.destination.resolve(session.folder, "audio", file), Storage.exists(u), let d = try? await AVURLAsset(url: u).load(.duration) { master = (u.path, d.seconds * 1000) }
+                    let r = await studio.exportForEditors(session.id, master: master)
+                    working = false
+                    if let folder = r.folder {
+                        if await prompter.ask("Export for editing", r.message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.\n\nLine up the angles first; the files use those offsets.", action: "Show in Finder", cancel: "Close") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                    } else { await prompter.tell("Export for editing", r.message) }
+                } }.accessibilityIdentifier("ExportForEditing")
                 Button("Show in Finder") { Task {
                     if let u = try? studio.destination.resolve(session.folder), FileManager.default.fileExists(atPath: u.path) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
                     else { await prompter.tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected.") }
@@ -128,7 +139,7 @@ struct TransfersView: View {
 struct SettingsView: View {
     @Environment(Studio.self) private var studio
     @Environment(Prompter.self) private var prompter
-    @State private var newer: String?
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var studio = studio
@@ -144,36 +155,36 @@ struct SettingsView: View {
                 Text("Recording").font(.headline)
                 Stepper("Planned length: \(studio.settings.plannedMinutes) minutes", value: $studio.settings.plannedMinutes, in: 5...720, step: 5)
                 Text("Used to check that every phone has enough storage before you start.").foregroundStyle(Ink.muted)
+                Toggle("Short tone with the sync cue, played by the phones", isOn: $studio.settings.cueSound)
+                Toggle("Global shortcuts", isOn: Binding(get: { studio.settings.shortcuts }, set: { on in
+                    if model.hotkeys.set(on) { studio.settings.shortcuts = on } else { studio.settings.shortcuts = false; Task { await prompter.tell("Shortcuts are taken", "Another app already uses one of these combinations.") } }
+                }))
+                Text(Hotkeys.help).foregroundStyle(Ink.muted)
+            }
+            Panel {
+                Text("Alerts").font(.headline)
                 Toggle("Sound for critical alerts", isOn: $studio.settings.alertSound)
+                Toggle("No macOS notifications for warnings", isOn: $studio.settings.muteWarnings)
+                Stepper("Battery warning below \(studio.settings.batteryWarning) %", value: $studio.settings.batteryWarning, in: 10...80, step: 5)
+                Stepper("Battery critical below \(studio.settings.batteryCritical) %", value: $studio.settings.batteryCritical, in: 5...min(50, studio.settings.batteryWarning), step: 5)
+                Stepper("Storage warning when less than \(studio.settings.storageMargin) minutes are left beyond the planned length", value: $studio.settings.storageMargin, in: 5...120, step: 5)
+                Text("Critical problems always show in the window and as a notification.").foregroundStyle(Ink.muted)
             }
             Panel {
                 Text("Copying").font(.headline)
                 Toggle("Copy footage automatically after a session", isOn: $studio.settings.autoTransfer)
                 Stepper("Phones copying at the same time: \(studio.settings.parallelTransfers)", value: $studio.settings.parallelTransfers, in: 1...4)
+                Toggle("Copy finished files during a recording", isOn: $studio.settings.copyWhileRecording).accessibilityIdentifier("CopyWhileRecording")
+                if studio.settings.copyWhileRecording {
+                    Picker("At most, per phone", selection: $studio.settings.copyLimitMBps) { ForEach([1, 3, 6, 12], id: \.self) { Text("\($0 * 8) Mb/s").tag($0) } }.frame(maxWidth: 320)
+                    Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame. Try it for a full set length before you rely on it.").foregroundStyle(Ink.muted)
+                }
                 Button("Choose footage folder") { Task { await studio.pickDestination(prompter) } }
             }
-            Panel {
-                Text("Updates").font(.headline)
-                Text("Version \(appVersion)." + (newer.map { " Version \($0) is available. Install it before your next gig, not at it." } ?? "")).foregroundStyle(newer == nil ? Ink.muted : Ink.warn)
-                Toggle("Check when this page opens", isOn: $studio.settings.checkForUpdates)
-                Link("Open the releases page", destination: Updates.page)
-                Text("DenCam never updates or restarts itself.").foregroundStyle(Ink.muted)
-            }
+            ObsPanel()
+            UpdatePanel()
         }
         .navigationTitle("Settings")
-        .task { if studio.settings.checkForUpdates, !studio.working { newer = await Updates.newer() } }
-    }
-}
-
-/// Only tells the operator that a newer release exists. It never downloads, installs or restarts anything.
-enum Updates {
-    static let page = URL(string: "https://github.com/palermostest25/DenCam/releases/latest")!
-    static func newer() async -> String? {
-        var r = URLRequest(url: URL(string: "https://api.github.com/repos/palermostest25/DenCam/releases/latest")!, timeoutInterval: 8)
-        r.setValue("DenCamStudio", forHTTPHeaderField: "User-Agent")
-        guard let (d, _) = try? await URLSession.shared.data(for: r), let tag = JSON.parse(d)?["tag_name"].string else { return nil } // offline is normal at a gig
-        let v = tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-        return v.compare(appVersion, options: .numeric) == .orderedDescending ? v : nil
     }
 }
 
@@ -191,11 +202,11 @@ struct DiagnosticsView: View {
                 3. In System Settings > Privacy & Security > Local Network, DenCam Studio must be on. If the macOS firewall is on, allow incoming connections for DenCam Studio.
                 4. If only discovery is blocked, pair by hand with the address above.
                 """).foregroundStyle(Ink.muted)
-                Button("Save report") { Task {
+                Button("Save report with phone logs") { Task {
                     let p = NSSavePanel()
                     p.nameFieldStringValue = "DenCam-report.txt"
                     guard await p.begin() == .OK, let u = p.url else { return }
-                    do { try Data(studio.diagnostics(version: appVersion).utf8).write(to: u) } catch { await prompter.tell("The report was not saved", error.localizedDescription) }
+                    do { try Data((await studio.report(version: appVersion)).utf8).write(to: u) } catch { await prompter.tell("The report was not saved", error.localizedDescription) }
                 } }
             }
             Panel { Text(studio.logLines.suffix(200).reversed().joined(separator: "\n")).font(.callout.monospaced()).foregroundStyle(Ink.muted).textSelection(.enabled) }

@@ -16,16 +16,18 @@ control a camera, upload files, or learn a pairing code.
 | A lost phone | **Remove camera** in Studio closes its connections and refuses its key |
 
 Studio listens on one TCP port (47800 by default). Phones listen on none. There is no web interface, cloud service, account or analytics.
-The only internet request is Studio's check for a new release on GitHub when you open Settings. You can turn it off.
+If you turn on **Offer camera pictures to OBS**, Studio also serves previews on this computer only (`127.0.0.1`), to programs that know the random address. The network cannot reach it.
+The only internet requests go to GitHub: Studio's check for a new release when you open Settings, which you can turn off, a download you ask for, and **Check for updates** on a phone. Downloads are compared with the published checksum before they are opened.
 
 ## Where keys live
 
 | | |
 | --- | --- |
 | Android | Android Keystore, not exportable |
-| iPhone | Keychain, this device only |
+| iPhone | Keychain, this device only; a protected file if the signing certificate allows no Keychain |
 | macOS | login keychain |
 | Windows | encrypted with DPAPI for the current user |
+| OBS password | macOS Keychain, or DPAPI on Windows; never in the settings file |
 
 Footage is **not encrypted** on the phones by DenCam or on the drive. Phones encrypt their storage themselves. Encrypt the drive if you need that.
 

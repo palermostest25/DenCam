@@ -1,5 +1,7 @@
 # DenCam protocol v1
 
+Current version: **1.1**. Changes since 1.0 are listed at the end.
+
 Normative description of what travels between **DenCam Camera** (phone, TCP client) and **DenCam Studio**
 (desktop, TCP server). Machine-readable message shapes are in [`protocol/schemas`](../protocol/schemas),
 shared golden vectors in [`protocol/conformance`](../protocol/conformance). Every implementation runs those vectors in its unit tests.
@@ -70,6 +72,7 @@ A phone has one enrolled Studio at a time. Replacing it needs local approval and
 ### Camera → Studio
 `CAPABILITIES`, `STATE`, `HEALTH` and one `MANIFEST` per retained session follow WELCOME, then:
 
+- `MANIFEST` again after every finished file, so Studio can copy it while the recording continues.
 - `STATE` on every change and at least once per second while recording (2 s otherwise). `seq` strictly increases per connection; older values are dropped.
 - `HEALTH` every 2 s.
 - `PONG {id, monoMs}` immediately on `PING {id}`.
@@ -92,7 +95,8 @@ All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown re
 | --- | --- | --- |
 | `ARM` / `DISARM` | | `ARM` fails with `LOCAL_CONSENT_REQUIRED` unless the app is visible and the owner enabled remote arming |
 | `PREPARE` | `plannedMinutes` | RESULT data: `{ready, issues:[{code,severity,message}]}` |
-| `SET_FORMAT` | `width,height,fps,codec,bitrate,audio` | only values from CAPABILITIES; never while recording |
+| `SET_FORMAT` | `width,height,fps,codec,bitrate,audio`, `dynamicRange?` | only values from CAPABILITIES; never while recording. `dynamicRange` is `sdr` (default), `hlg` or `log`; the last two need `hevc` |
+| `SET_SEGMENT` | `seconds` 15–300 | length of the files; refused while recording |
 | `SET_CAMERA` | `lensId?`, `zoom?` | lens change refused while recording |
 | `SET_EXPOSURE` | `mode: auto\|locked`, `ev?` | |
 | `SET_FOCUS` | `mode: auto\|locked\|point`, `x?`,`y?` | 0–1 in displayed upright preview coordinates |
@@ -101,9 +105,10 @@ All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown re
 | `SET_NAME` | `name` | |
 | `START_AT` | `sessionName`, `startAtMonoMs` | device clock deadline; past deadlines start now and are reported as late |
 | `STOP` | | must name the active session |
-| `PREVIEW_MODE` | `mode: off\|grid\|focus` | |
+| `PREVIEW_MODE` | `mode: off\|grid\|focus\|live` | `live` is a larger, faster picture for OBS; the phone lowers it when hot or dropping frames |
 | `LIST_CLIPS` | | re-sends manifests |
-| `TRANSFER` / `CANCEL_TRANSFER` | `clipId` | phone dials a `transfer` channel; refused with `RECORDING` while recording |
+| `TRANSFER` / `CANCEL_TRANSFER` | `clipId`, `whileRecording?`, `maxBytesPerSec?` | phone dials a `transfer` channel; see *Copying during a recording* |
+| `SYNC_CUE` | `atMonoMs`, `sound` | the screen counts down and turns white for 200 ms at that moment; `sound` adds a short tone. RESULT is sent after the flash with data `{flashMonoMs}`, the measured moment |
 | `DELETE_VERIFIED` | `clipIds` | phone deletes only clips it holds a VERIFIED receipt for |
 | `DIAGNOSTICS` | | RESULT data: recent redacted log lines |
 
@@ -121,6 +126,19 @@ Studio pings about every 1.5 s. No traffic for 5 s = stale, 12 s = offline. A ph
 
 ## 7. Transfer channel
 
+### Copying during a recording
+
+Off unless the operator turns it on. Without `whileRecording: true` the phone refuses `TRANSFER` with `RECORDING` while recording.
+With it, the recorder still has priority and the phone alone decides:
+
+- It sends at most `maxBytesPerSec` on average, in chunks of at most 512 KiB.
+- It refuses with `RECORDER_PRIORITY`, or closes a running upload, while it is hot (`serious` or worse), below 20 % battery without charging, not in state `RECORDING`, less than 10 s into the take, or within 60 s after a dropped frame or a recorder stall.
+- `STATE.transfers.held` carries the reason in words, or `null`.
+
+Studio waits 30 s after `RECORDER_PRIORITY` or a connection closed during a recording and does not count it as a failed copy.
+
+### Messages
+
 ```
 camera → UPLOAD_BEGIN  {sessionId, clipId, bytes, sha256}
 studio → UPLOAD_STATUS {clipId, offset}            contiguous bytes already durable and re-validated
@@ -134,3 +152,12 @@ studio → UPLOAD_ERROR  {clipId, code, message, retryable}
 Studio accepts an upload only when that camera's manifest contains the clip with the same size and hash **and** Studio requested it. Chunks must arrive at the expected offset; anything else is `BAD_OFFSET`. A failed chunk hash is `CHUNK_HASH` and leaves the durable offset untouched. The file is written as `<name>.part` beside a `<name>.part.json` checkpoint holding per-chunk hashes; after a crash the staged chunks are re-hashed and truncated at the first mismatch. Existing finished files are never overwritten.
 
 File names are built by Studio from IDs and sanitised labels: characters outside `[A-Za-z0-9_-]` become `-`, runs collapse, ends are trimmed, 48 characters maximum, empty becomes `untitled`.
+
+## 8. Versions
+
+A minor version only adds fields, values for new fields, or actions. Peers ignore what they do not know, so 1.0 and 1.1 work together.
+Studio offers a new function only when the phone lists it in `CAPABILITIES.features`.
+
+| Version | Added |
+| --- | --- |
+| 1.1 | `CAPABILITIES.features` (`cue`, `copy-while-recording`, `segment-length`, `live-preview`, `diagnostics`); actions `SYNC_CUE`, `SET_SEGMENT`; `dynamicRange` in formats and clips, `dynamicRanges` in capabilities; preview mode `live`; `whileRecording` and `maxBytesPerSec` for `TRANSFER`; `STATE.segmentSeconds`, `STATE.transfers.held` |

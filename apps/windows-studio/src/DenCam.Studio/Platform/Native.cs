@@ -31,6 +31,7 @@ public sealed partial class SleepGuard
 static partial class Native
 {
     [LibraryImport("user32.dll")] public static partial uint GetDpiForWindow(nint window);
+    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static partial bool SetForegroundWindow(nint window);
 }
 
 static class Notifier
@@ -43,6 +44,7 @@ static class Notifier
         catch (Exception e) { core.Log($"Windows notifications unavailable, using in-app alerts only: {e.Message}"); }
         core.Alerts.Notify += a => ui.TryEnqueue(() =>
         {
+            if (core.Settings.MuteWarnings && a.Severity < Severity.Critical) return;
             if (core.Settings.AlertSound && a.Severity == Severity.Critical) Beep();
             if (!registered) return;
             try

@@ -45,6 +45,16 @@ class CoreTest {
         v.array("codes").map { it.jsonObject }.forEach { assertEquals(it.str("output"), Protocol.normaliseCode(it.str("input")!!)) }
     }
 
+    @Test fun formatsAndVersions() {
+        val hdr = VideoFormat(3840, 2160, 30, "hevc", 45_000_000, "hlg")
+        assertEquals("4K30 HEVC HDR", hdr.label)
+        assertEquals(hdr, VideoFormat.of(hdr.json(true)))
+        assertEquals("sdr", VideoFormat.DEFAULT.json(true).str("dynamicRange"))
+        assertEquals(VideoFormat.DEFAULT, VideoFormat.of(VideoFormat.DEFAULT.json(true)))
+        assertTrue(app.dencam.camera.net.Releases.isNewer("1.10.0", "1.9.3"))
+        assertFalse(app.dencam.camera.net.Releases.isNewer("1.1.0", "1.1.0"))
+    }
+
     @Test fun handshakePayload() {
         val h = vector("handshake.json").jsonObject
         val payload = Protocol.signaturePayload(h.str("channel")!!, h.str("deviceId")!!, h.str("nonce")!!, h.str("fingerprint")!!)

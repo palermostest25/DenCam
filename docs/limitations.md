@@ -4,7 +4,11 @@
 
 - **No physical phone has been tested.** Long recordings, heat, battery drain, real Wi-Fi, microphone sound, lens switching, autofocus and 4K are unverified on every model. See the [test plan](physical-device-test-plan.md) and the [compatibility table](compatibility.md).
 - iPhone capture through the real camera has only been compiled. The Simulator has no camera, so tests there use generated frames.
-- The Android test ran Camera2 and the hardware-codec path in an emulator with a generated picture at 720p30 H.264. HEVC and 4K did not run anywhere. The longest run was 30 minutes in that emulator.
+- The Android test ran Camera2 and the codec path in an emulator with a generated picture at 720p30 H.264. HEVC, HDR, Log and 4K were only compiled or checked with generated frames. The longest run was 30 minutes in that emulator.
+- Copying during a recording was tested with simulators only. Real phones share heat, storage and radio between both jobs. It is off until you turn it on.
+- DaVinci Resolve, Final Cut Pro and Premiere Pro were not available to import the exported timelines. The files were checked against Apple's FCPXML definition and with OpenTimelineIO.
+- OBS was tested with OBS Studio 32 on Linux: login, recording, scenes and the picture. OBS on Mac and Windows uses the same connection.
+- Signing with Feather was checked with its signing engine and a self-made certificate, not on an iPhone.
 - Scanning the pairing code with a real camera is untested. The iPhone reader was checked with a generated picture; pairing by link and by hand ran in the emulator and Simulator.
 - Transfer speed over a real access point and with a real USB drive is unmeasured.
 
@@ -13,16 +17,22 @@
 - **iPhone:** iOS stops the camera when DenCam is not on screen: lock, call, app switch. DenCam closes the current file the moment the switch begins and reports it, but no app can continue. The last second or so may only be finished when you return to DenCam, and is lost if iOS ends the app before that. After a restart you must unlock the phone and open DenCam.
 - **Android:** after a restart you must unlock and open DenCam. Recording continues with the screen dimmed, and through a short app switch thanks to a foreground service, but some manufacturers may still stop it.
 - **Sync** is software sync. Cameras start within some tens of milliseconds of each other and each phone's clock drifts slightly. It is not genlock and not frame accurate. Align with the DJ audio; check long sets at the end too.
-- Exposure to 5 GHz crowds, isolation and captive portals is outside DenCam's control. Bring your own router.
-- The file being written when a phone loses power is lost, up to one minute. It is marked, not hidden.
+- The **sync cue** is a white flash and a beep on the laptop and phones. It helps to line up angles by eye. The flash time is when the screen was told to turn white; the panel follows a few milliseconds later.
+- Crowded 5 GHz bands, isolation and captive portals are outside DenCam's control. Bring your own router.
+- The file being written when a phone loses power is lost, up to one minute, or 15 seconds with the shortest file length. It is marked, not hidden.
 - An operator can stop only cameras that are connected. Others are shown as unconfirmed.
 - Variable frame timing: phones deliver frames with small jitter and DenCam keeps the true timestamps. DaVinci Resolve reads this; a few older editors want constant frame rate.
 
+- **Live pictures for OBS** are previews up to 1280 × 720 with some delay. They are made for a stream with modest demands. The full quality is only in the recording.
+- **Volume keys** start and stop only on Android and only while DenCam is on screen. iOS does not offer this to apps.
+- **HDR (HLG) and Apple Log** are offered only where the phone reports them, and need HEVC. Log needs grading. Mixing SDR, HDR and Log angles costs time in the edit.
+
+## Not possible
+
+- Starting a recording while DenCam is not open, or opening by itself after a restart. Android and iOS forbid camera use from the background.
+- RAW video. No phone in this class gives it to an app for hours, and the files would not fit.
+
 ## Not included
 
-- Copying during a recording. Copies start after the stop, so the writer never competes with them.
 - 4K60 has no validated preset. It is offered only if the phone reports support, and is untested.
-- HDR, Log and RAW video.
-- Countdown flash or sound cue, timeline export (FCPXML), OBS, live streaming, background-launched recording, global shortcuts.
-- Studio on Intel Macs is built into the universal app, but tests ran on Apple silicon only. The Windows Arm installer is built but was never started.
-- Automatic updates. Studio only shows that a new version exists, so nothing changes right before a show.
+- Updates are never installed without your click, so nothing changes right before a show.

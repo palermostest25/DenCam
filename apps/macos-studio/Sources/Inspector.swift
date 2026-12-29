@@ -15,14 +15,20 @@ struct Inspector: View {
     @State private var balance = "auto"
     @State private var turn = 0
     @State private var note = ""
+    @Environment(\.openWindow) private var openWindow
 
     private var lens: JSON { camera.capabilities?["lenses"].array.first { $0["id"].string == camera.state?["lensId"].string } ?? .null }
     private var controls: JSON { camera.capabilities?["controls"] ?? .null }
     private var formats: [VideoFormat] {
-        lens["formats"].array.flatMap { f in f["fps"].array.compactMap(\.int).flatMap { r in f["codecs"].array.compactMap(\.string).map { c in
-            let w = Int(f["width"].int ?? 0), h = Int(f["height"].int ?? 0)
-            return VideoFormat(width: w, height: h, fps: Int(r), codec: c, bitrate: VideoFormat.bitrate(width: w, height: h, fps: Int(r), codec: c))
-        } } }
+        var out: [VideoFormat] = []
+        for f in lens["formats"].array {
+            let w = Int(f["width"].int ?? 0), h = Int(f["height"].int ?? 0), ranges = f["dynamicRanges"].array.compactMap(\.string)
+            for r in f["fps"].array.compactMap(\.int) { for c in f["codecs"].array.compactMap(\.string) { for range in ranges.isEmpty ? ["sdr"] : ranges where range == "sdr" || c == "hevc" {
+                let one = VideoFormat(width: w, height: h, fps: Int(r), codec: c, bitrate: VideoFormat.bitrate(width: w, height: h, fps: Int(r), codec: c), dynamicRange: range)
+                if !out.contains(where: { $0.same(as: one) }) { out.append(one) }
+            } } }
+        }
+        return out
     }
 
     var body: some View {
@@ -34,7 +40,7 @@ struct Inspector: View {
                 LivePicture(camera: camera).aspectRatio(upright ? 9 / 16 : 16 / 9, contentMode: .fit).frame(maxHeight: 360).background(.black)
                     .overlay { GeometryReader { g in Color.clear.contentShape(Rectangle()).onTapGesture(coordinateSpace: .local) { p in focus(p.x / g.size.width, p.y / g.size.height) } } }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                Text("Click the picture to focus there.").foregroundStyle(Ink.muted)
+                HStack { Text("Click the picture to focus there.").foregroundStyle(Ink.muted); Spacer(); Button("Open in window") { openWindow(id: "framing", value: camera.deviceId) } }
                 Text(label.text).font(.headline).foregroundStyle(label.color)
                 if !note.isEmpty { Text(note).foregroundStyle(Ink.warn) }
                 if camera.busy { Text("Lens, format, audio and rotation are locked while recording.").foregroundStyle(Ink.muted) }
@@ -50,8 +56,13 @@ struct Inspector: View {
                     Picker("Format", selection: Binding(get: { formats.first { $0.label == camera.format?.label } }, set: { if let f = $0 { send("SET_FORMAT", f.json(audio: audio)) } })) {
                         ForEach(formats, id: \.self) { Text("\($0.label), about \($0.bitrate / 1_000_000) Mb/s").tag(Optional($0)) }
                     }
+                    if let warning = camera.format.flatMap(Self.caution) { Text(warning).font(.callout).foregroundStyle(Ink.warn) }
                     Button("Use this format on all cameras") { if let f = camera.format { Task { await everywhere(f) } } }
                     Toggle("Scratch audio", isOn: Binding(get: { audio }, set: { if let f = camera.format { send("SET_FORMAT", f.json(audio: $0)) } })).disabled(camera.capabilities?["microphone"].bool != true)
+                    if camera.can("segment-length"), let length = camera.state?["segmentSeconds"].int {
+                        Picker("File length", selection: Binding(get: { length }, set: { send("SET_SEGMENT", ["seconds": JSON($0)]) })) { ForEach(Set([30, 60, 120, 300, length]).sorted(), id: \.self) { Text($0 < 60 ? "\($0) s" : "\($0 / 60) min").tag($0) } }
+                            .help("If a phone loses power, only the file being written is lost.")
+                    }
                     Picker("Extra rotation", selection: $turn) { ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) } }.onChange(of: turn) { _, d in send("SET_ORIENTATION", ["degrees": JSON(d)]) }
                 }.disabled(locked)
                 Group {
@@ -72,8 +83,16 @@ struct Inspector: View {
             }.padding(16)
         }
         .background(Ink.panel, in: RoundedRectangle(cornerRadius: 12))
-        .onAppear { name = camera.name; zoom = camera.state?["zoom"].double ?? 1; Task { await studio.command(camera, "PREVIEW_MODE", ["mode": "focus"]) } }
-        .onDisappear { rename(); Task { await studio.command(camera, "PREVIEW_MODE", ["mode": "grid"]) } }
+        .onAppear { name = camera.name; zoom = camera.state?["zoom"].double ?? 1; studio.watch(camera, true) }
+        .onDisappear { rename(); studio.watch(camera, false) }
+    }
+
+    static func caution(_ f: VideoFormat) -> String? {
+        var parts: [String] = []
+        if f.height >= 2160, f.fps > 30 { parts.append("4K60 heats the phone and needs about \(f.bitrate / 8 * 3600 / 1_000_000_000) GB per hour. Test it for a full set length before a show.") }
+        if f.dynamicRange == "hlg" { parts.append("HDR needs an editor set to HLG; on ordinary screens it looks flat or too bright otherwise.") }
+        if f.dynamicRange == "log" { parts.append("Log looks grey until you grade it.") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     private var audio: Bool { camera.state?["format"]["audio"].bool == true }

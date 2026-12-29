@@ -5,10 +5,10 @@
 The Simulator has no camera, so frames are synthetic. This proves the app, recorder, storage and protocol; it proves
 nothing about a real iPhone's sensor, heat, battery or Wi-Fi. Use docs/physical-device-test-plan.md for that.
 """
-import argparse, asyncio, json, os, pathlib, subprocess, sys, tempfile
+import argparse, asyncio, json, os, pathlib, subprocess, sys, tempfile, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from dencam_ref.studio import RefStudio  # noqa: E402
+from dencam_ref.studio import RefStudio, mono  # noqa: E402
 from android_e2e import ffprobe, fresh_link, step  # noqa: E402
 from xcresult import collect  # noqa: E402
 
@@ -88,6 +88,39 @@ async def main():
         l = await fresh_link(studio, old)
         await l.wait_state("READY", "INTERRUPTED")
         return l
+
+    step("File length, sync cue, live picture and copying during a recording")
+    link = await relaunch(link)
+    assert (await link.command("SET_SEGMENT", args={"seconds": 5}))[0]["accepted"] is False
+    assert (await link.command("SET_SEGMENT", args={"seconds": 15}))[1]["ok"]
+    await link.wait(lambda c: c.state["segmentSeconds"] == 15 and c.state["state"] == "READY", 15, "15 s files")
+    await link.command("PREVIEW_MODE", args={"mode": "live"})
+    sid, ack, res = await studio.record_start(link, "Gentle")
+    assert res and res["ok"], (ack, res)
+    at = int(mono() + link.offset + 9000)  # a screenshot takes seconds
+    cue = asyncio.create_task(link.command("SYNC_CUE", args={"atMonoMs": at, "sound": True}))
+    await asyncio.sleep(1.2)
+    simctl("io", udid, "screenshot", str(out / "12-cue.png"))
+    ack, res = await cue
+    assert res["ok"], (ack, res)
+    print("flash", res["data"]["flashMonoMs"] - at, "ms from target; live picture", link.previews[-1][1]["width"], "x", link.previews[-1][1]["height"],
+          round((len(link.previews) - 1) * 1000 / (link.previews[-1][0] - link.previews[0][0]), 1), "per second")
+    assert abs(res["data"]["flashMonoMs"] - at) < 150
+    await link.wait(lambda c: sid in c.manifests and c.manifests[sid]["clips"], 40, "first file of the running take")
+    clip = link.manifests[sid]["clips"][0]
+    assert (await link.command("TRANSFER", sid, {"clipId": clip["clipId"]}))[0]["code"] == "RECORDING"
+    if link.state["transfers"]["held"]:
+        print("held:", link.state["transfers"]["held"])
+        assert (await link.command("TRANSFER", sid, {"clipId": clip["clipId"], "whileRecording": True}))[0]["code"] == "RECORDER_PRIORITY"
+        await link.command("PREVIEW_MODE", args={"mode": "off"})
+        await link.wait(lambda c: c.state["transfers"]["held"] is None, 150, "a minute without dropped frames")
+    t0 = time.monotonic()
+    await studio.transfer(link, sid, clip["clipId"], whileRecording=True, maxBytesPerSec=1_000_000)
+    print(f"copied {clip['bytes'] / 1e6:.1f} MB at {clip['bytes'] / (time.monotonic() - t0) / 1e6:.1f} MB/s while recording; limit 1.0")
+    assert link.state["state"] == "RECORDING"
+    assert (await link.command("STOP", sid))[1]["ok"]
+    assert (await link.command("DIAGNOSTICS"))[1]["data"]["lines"]
+    await check_media(studio, link, sid)
 
     step("App killed while recording")
     link = await relaunch(link)

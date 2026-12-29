@@ -111,15 +111,15 @@ public struct Clip: Codable, Equatable, Sendable, Identifiable {
     public var clipId: String, seq: Int, file: String, bytes: Int64, sha256: String
     public var startPtsUs: Int64, startMonoMs: Int64, durationMs: Int64
     public var width: Int, height: Int, fps: Int, codec: String, rotation: Int
-    public var frames: Int64, gapBeforeUs: Int64, audioCodec: String?, recovered: Bool
+    public var frames: Int64, gapBeforeUs: Int64, audioCodec: String?, recovered: Bool, dynamicRange: String?
     public var id: String { clipId }
 
     public init(clipId: String = UUID().uuidString.lowercased(), seq: Int, bytes: Int64 = 0, sha256: String = "", startPtsUs: Int64, startMonoMs: Int64, durationMs: Int64,
-                width: Int, height: Int, fps: Int, codec: String, rotation: Int, frames: Int64, gapBeforeUs: Int64, audioCodec: String?, recovered: Bool = false) {
+                width: Int, height: Int, fps: Int, codec: String, rotation: Int, frames: Int64, gapBeforeUs: Int64, audioCodec: String?, recovered: Bool = false, dynamicRange: String? = nil) {
         self.clipId = clipId; self.seq = seq; file = Clip.name(seq); self.bytes = bytes; self.sha256 = sha256
         self.startPtsUs = startPtsUs; self.startMonoMs = startMonoMs; self.durationMs = durationMs
         self.width = width; self.height = height; self.fps = fps; self.codec = codec; self.rotation = rotation
-        self.frames = frames; self.gapBeforeUs = gapBeforeUs; self.audioCodec = audioCodec; self.recovered = recovered
+        self.frames = frames; self.gapBeforeUs = gapBeforeUs; self.audioCodec = audioCodec; self.recovered = recovered; self.dynamicRange = dynamicRange == "sdr" ? nil : dynamicRange
     }
 
     public static func name(_ seq: Int, _ ext: String = "mp4") -> String { String(format: "%06d.", seq) + ext }
@@ -130,14 +130,14 @@ public struct Clip: Codable, Equatable, Sendable, Identifiable {
               let bytes = j["bytes"].int, bytes > 0, let seq = j["seq"].int, seq > 0, seq < 1_000_000 else { return nil }
         self.init(clipId: id, seq: Int(seq), bytes: bytes, sha256: sha, startPtsUs: j["startPtsUs"].int ?? 0, startMonoMs: j["startMonoMs"].int ?? 0, durationMs: j["durationMs"].int ?? 0,
                   width: Int(j["width"].int ?? 0), height: Int(j["height"].int ?? 0), fps: Int(j["fps"].int ?? 0), codec: j["codec"].string ?? "h264", rotation: Int(j["rotation"].int ?? 0),
-                  frames: j["frames"].int ?? 0, gapBeforeUs: j["gapBeforeUs"].int ?? 0, audioCodec: j["audioCodec"].string, recovered: j["recovered"].bool ?? false)
+                  frames: j["frames"].int ?? 0, gapBeforeUs: j["gapBeforeUs"].int ?? 0, audioCodec: j["audioCodec"].string, recovered: j["recovered"].bool ?? false, dynamicRange: j["dynamicRange"].string)
         self.file = file
     }
 
     public var json: JSON {
         ["clipId": JSON(clipId), "seq": JSON(seq), "file": JSON(file), "bytes": JSON(bytes), "sha256": JSON(sha256), "startPtsUs": JSON(startPtsUs), "startMonoMs": JSON(startMonoMs),
          "durationMs": JSON(durationMs), "width": JSON(width), "height": JSON(height), "fps": JSON(fps), "codec": JSON(codec), "rotation": JSON(rotation), "frames": JSON(frames),
-         "gapBeforeUs": JSON(gapBeforeUs), "audioCodec": JSON(audioCodec), "recovered": JSON(recovered)]
+         "gapBeforeUs": JSON(gapBeforeUs), "audioCodec": JSON(audioCodec), "recovered": JSON(recovered), "dynamicRange": JSON(dynamicRange ?? "sdr")]
     }
 
     public static func all(in manifest: JSON) -> [Clip] { manifest["clips"].array.compactMap(Clip.init).sorted { $0.seq < $1.seq } }

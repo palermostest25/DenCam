@@ -72,6 +72,26 @@ try {
     WaitFor { Get-ChildItem "$work\studio\sessions\*.json" -ErrorAction SilentlyContinue } "session created"
     Start-Sleep 7
     Shot "4-recording"
+    Press (Find "AutomationIdProperty" "SyncCue")
+    Press (Find "AutomationIdProperty" "PrimaryButton")
+    Start-Sleep 1
+    Shot "4a-cue"
+    Press (Find "AutomationIdProperty" "CloseButton" 15)
+    WaitFor { (Get-Content "$work\studio\studio.log" -Raw) -match "Sync cue, Sim 4: flashed" } "sync cue on all phones"
+    # The inspector and its larger window
+    $tile = $A::FromHandle($studio.MainWindowHandle).FindAll("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))) | Where-Object { $_.Current.Name -like "*Sim 1*" -or $_.FindFirst("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1"))) } | Select-Object -First 1
+    $tile.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Find "AutomationIdProperty" "OpenFraming" | Out-Null
+    Start-Sleep 3
+    Shot "4b-inspector"
+    Press (Find "AutomationIdProperty" "OpenFraming")
+    Start-Sleep 3
+    $b = New-Object System.Drawing.Bitmap([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width, [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)
+    [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+    $b.Save((Join-Path (Resolve-Path $Out) "4c-framing.png"))
+    $framing = $A::RootElement.FindFirst("Children", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1")))
+    if (-not $framing) { throw "The framing window did not open" }
+    $framing.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Press (Find "AutomationIdProperty" "RecordAll")
     Press (Find "NameProperty" "Stop all")
     Start-Sleep 1
@@ -80,10 +100,21 @@ try {
     if ($dialog) { Press $dialog }
     Press (Find "AutomationIdProperty" "NavTransfers")
     Shot "5-transfers"
-    WaitFor { $f = Get-ChildItem $ssd -Recurse -Filter "*.mp4"; $f.Count -ge 8 -and -not (Get-ChildItem $ssd -Recurse -Filter "*.part") } "all clips copied and published" 90
+    WaitFor { $f = Get-ChildItem $ssd -Recurse -Filter "*.mp4"; $n = $f.Count; $script:same = if ($n -eq $script:last) { $script:same + 1 } else { 0 }; $script:last = $n
+        $n -ge 8 -and $script:same -ge 10 -and -not (Get-ChildItem $ssd -Recurse -Filter "*.part") } "all clips copied and published" 120
     Shot "6-verified"
     Press (Find "AutomationIdProperty" "NavSessions"); Shot "7-sessions"
+    Press (Find "AutomationIdProperty" "ExportForEditing")
+    Find "AutomationIdProperty" "PrimaryButton" 20 | Out-Null
+    Shot "7a-export"
+    Press (Find "AutomationIdProperty" "CloseButton")
+    WaitFor { (Get-ChildItem $ssd -Recurse -Filter "resolve-timeline.fcpxml").Count -eq 1 } "editor files written"
     Press (Find "AutomationIdProperty" "NavSettings"); Shot "8-settings"
+    foreach ($n in "ObsEnabled", "CheckNow") {
+        $e = Find "AutomationIdProperty" $n
+        $e.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+        Shot "8-$n"
+    }
     Press (Find "AutomationIdProperty" "NavDiagnostics"); Shot "9-diagnostics"
     Write-Host "PASS"
 }

@@ -1,4 +1,5 @@
 using DenCam.Core;
+using DenCam.Studio.Platform;
 using DenCam.Studio.Views;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -31,6 +32,9 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
         AppWindow.Closing += OnClosing;
         Nav.SelectedItem = Nav.MenuItems[0];
+        ((Grid)Content).Children.Add(new CueOverlay());
+        Hotkeys.Attach(Handle, Pressed);
+        if (!Hotkeys.Set(App.Core.Settings.Shortcuts)) App.Core.Log("Global shortcuts are taken by another app");
         timer.Tick += (_, _) => Tick();
         timer.Start();
     }
@@ -48,8 +52,22 @@ public sealed partial class MainWindow : Window
         _ => (Page)new CamerasPage(),
     };
 
+    void Pressed(Shortcut s)
+    {
+        if (Ui.Busy) { Forward(); return; } // a question is open already; show it
+        if ((s == Shortcut.Record) != (App.Core.Sessions.Active == null)) return;
+        if (Pages.Content is not CamerasPage) Nav.SelectedItem = Nav.MenuItems[0];
+        // Studio stays behind Rekordbox unless it needs an answer. Stopping always does.
+        ViaShortcut = true;
+        if (s == Shortcut.Stop) Forward();
+        (Pages.Content as CamerasPage)?.RecordOrStop();
+    }
+    public static bool ViaShortcut { get; private set; }
+    public void Forward() { ViaShortcut = false; if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore(); Activate(); Platform.Native.SetForegroundWindow(Handle); }
+
     void Tick()
     {
+        App.FollowSession();
         App.Sleep.Set(App.Core.Working);
         var open = App.Core.Transfers.Count(t => t.State is not (TransferState.Verified or TransferState.Paused));
         if (open != badge) { badge = open; TransfersItem.Content = open > 0 ? $"Transfers ({open})" : "Transfers"; }
@@ -71,15 +89,26 @@ public sealed partial class MainWindow : Window
 
 static class Ui
 {
-    public static async Task<bool> Confirm(string title, string text, string action, string cancel = "Cancel") => await new ContentDialog
+    public static bool Busy { get; private set; }
+
+    /// <summary>One dialog at a time. After a global shortcut the window comes forward only when there is something to answer.</summary>
+    public static async Task<ContentDialogResult> Show(ContentDialog d)
+    {
+        while (Busy) await Task.Delay(100);
+        Busy = true;
+        if (MainWindow.ViaShortcut) App.Window.Forward();
+        try { return await d.ShowAsync(); } finally { Busy = false; }
+    }
+
+    public static async Task<bool> Confirm(string title, string text, string action, string cancel = "Cancel") => await Show(new ContentDialog
     {
         XamlRoot = App.Window.Root, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = action, CloseButtonText = cancel, DefaultButton = ContentDialogButton.Close,
-    }.ShowAsync() == ContentDialogResult.Primary;
+    }) == ContentDialogResult.Primary;
 
-    public static async Task Tell(string title, string text) => await new ContentDialog
+    public static async Task Tell(string title, string text) => await Show(new ContentDialog
     {
         XamlRoot = App.Window.Root, Title = title, Content = new ScrollViewer { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } }, CloseButtonText = "Close",
-    }.ShowAsync();
+    });
 
     public static string Clock(double ms) { var t = TimeSpan.FromMilliseconds(Math.Max(0, ms)); return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t:mm\\:ss}" : $"{t:mm\\:ss}"; }
     public static string Size(double bytes) => bytes >= 1e12 ? $"{bytes / 1e12:0.0} TB" : bytes >= 1e9 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0} MB";

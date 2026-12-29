@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using DenCam.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -15,7 +16,8 @@ sealed class Inspector : UserControl
     readonly Image framing = new() { Stretch = Stretch.Uniform, MaxHeight = 420 };
     readonly TextBlock status = Text(""), facts = Text(""), note = Text("", "Warn");
     readonly ComboBox lens = new() { Header = "Lens", HorizontalAlignment = HorizontalAlignment.Stretch }, format = new() { Header = "Format", HorizontalAlignment = HorizontalAlignment.Stretch },
-        balance = new() { Header = "White balance", HorizontalAlignment = HorizontalAlignment.Stretch }, turn = new() { Header = "Extra rotation", HorizontalAlignment = HorizontalAlignment.Stretch };
+        balance = new() { Header = "White balance", HorizontalAlignment = HorizontalAlignment.Stretch }, turn = new() { Header = "Extra rotation", HorizontalAlignment = HorizontalAlignment.Stretch }, length = new() { Header = "File length", HorizontalAlignment = HorizontalAlignment.Stretch };
+    readonly TextBlock caution = Text("", "Warn");
     readonly Slider zoom = new() { Header = "Zoom", StepFrequency = 0.1 }, exposure = new() { Header = "Exposure", StepFrequency = 0.1 };
     readonly ToggleSwitch exposureLock = new() { Header = "Lock exposure" }, focusLock = new() { Header = "Lock focus" }, audio = new() { Header = "Scratch audio" };
     readonly TextBox name = new() { Header = "Name", MaxLength = 40 };
@@ -46,10 +48,14 @@ sealed class Inspector : UserControl
             if (c.State.Obj("format") is { } f) await Ui.Tell("Format on all cameras", await Everywhere(f, audio.IsOn));
             everywhere.IsEnabled = true;
         };
+        var open = new Button { Content = "Open in window" };
+        open.Click += (_, _) => new FramingWindow(c).Activate();
+        AutomationProperties.SetAutomationId(open, "OpenFraming");
+        ToolTipService.SetToolTip(length, "If a phone loses power, only the file being written is lost.");
         foreach (var d in (int[])[0, 90, 180, 270]) turn.Items.Add($"{d}°");
 
         var stack = new StackPanel { Spacing = 12, Padding = new(0, 0, 14, 0) };
-        foreach (var e in (UIElement[])[top, framing, Text("Click the picture to focus there."), status, note, arm, record, name, lens, format, everywhere, audio, zoom, exposure, exposureLock, focusLock, balance, turn, facts, remove]) stack.Children.Add(e);
+        foreach (var e in (UIElement[])[top, framing, Text("Click the picture to focus there."), open, status, note, arm, record, name, lens, format, caution, everywhere, audio, zoom, exposure, exposureLock, focusLock, balance, length, turn, facts, remove]) stack.Children.Add(e);
         Content = new Border { Style = (Style)Application.Current.Resources["PanelStyle"], Child = new ScrollViewer { Content = stack } };
 
         framing.Tapped += Focus;
@@ -62,6 +68,7 @@ sealed class Inspector : UserControl
         exposureLock.Toggled += (_, _) => SendExposure();
         focusLock.Toggled += (_, _) => Send("SET_FOCUS", new() { ["mode"] = focusLock.IsOn ? "locked" : "auto" });
         balance.SelectionChanged += (_, _) => { if (balance.SelectedItem is string m) Send("SET_WHITE_BALANCE", new() { ["mode"] = m }); };
+        length.SelectionChanged += (_, _) => { if (length.SelectedItem is ComboBoxItem { Tag: long s }) Send("SET_SEGMENT", new() { ["seconds"] = s }); };
         turn.SelectionChanged += (_, _) => { if (turn.SelectedIndex >= 0) Send("SET_ORIENTATION", new() { ["degrees"] = turn.SelectedIndex * 90 }); };
         arm.Click += (_, _) => Send(c.State.Bool("armed") == true ? "DISARM" : "ARM");
         record.Click += async (_, _) =>
@@ -78,21 +85,31 @@ sealed class Inspector : UserControl
             }
             record.IsEnabled = true;
         };
-        _ = Core.CommandAsync(c, "PREVIEW_MODE", new() { ["mode"] = "focus" });
+        Core.Watch(c, true);
         Refresh();
     }
 
-    public void Close() => _ = Core.CommandAsync(camera, "PREVIEW_MODE", new() { ["mode"] = "grid" });
+    bool closed;
+    public void Close() { if (closed) return; closed = true; Core.Watch(camera, false); }
+
+    static string Caution(JsonObject? f)
+    {
+        List<string> parts = [];
+        if (f.Int("height") >= 2160 && f.Int("fps") > 30) parts.Add($"4K60 heats the phone and needs about {f.Int("bitrate") / 8 * 3600 / 1_000_000_000} GB per hour. Test it for a full set length before a show.");
+        if (f.Str("dynamicRange") == "hlg") parts.Add("HDR needs an editor set to HLG; on ordinary screens it looks flat or too bright otherwise.");
+        if (f.Str("dynamicRange") == "log") parts.Add("Log looks grey until you grade it.");
+        return string.Join(" ", parts);
+    }
 
     void SendExposure() => Send("SET_EXPOSURE", new() { ["mode"] = exposureLock.IsOn ? "locked" : "auto", ["ev"] = Math.Round(exposure.Value, 1) });
-    void SendFormat(JsonObject f) => Send("SET_FORMAT", new() { ["width"] = f.Int("width"), ["height"] = f.Int("height"), ["fps"] = f.Int("fps"), ["codec"] = f.Str("codec"), ["bitrate"] = f.Int("bitrate"), ["audio"] = audio.IsOn });
+    void SendFormat(JsonObject f) => Send("SET_FORMAT", new() { ["width"] = f.Int("width"), ["height"] = f.Int("height"), ["fps"] = f.Int("fps"), ["codec"] = f.Str("codec"), ["bitrate"] = f.Int("bitrate"), ["dynamicRange"] = f.Str("dynamicRange") ?? "sdr", ["audio"] = audio.IsOn });
 
     /// <summary>Applies one format to the group and says what every camera did. A camera that cannot do it keeps its own format.</summary>
     static async Task<string> Everywhere(JsonObject f, bool withAudio)
     {
         var lines = await Task.WhenAll(Core.Cameras.Select(async o =>
         {
-            var r = await Core.CommandAsync(o, "SET_FORMAT", new() { ["width"] = f.Int("width"), ["height"] = f.Int("height"), ["fps"] = f.Int("fps"), ["codec"] = f.Str("codec"), ["bitrate"] = f.Int("bitrate"), ["audio"] = withAudio && o.Capabilities.Bool("microphone") == true });
+            var r = await Core.CommandAsync(o, "SET_FORMAT", new() { ["width"] = f.Int("width"), ["height"] = f.Int("height"), ["fps"] = f.Int("fps"), ["codec"] = f.Str("codec"), ["bitrate"] = f.Int("bitrate"), ["dynamicRange"] = f.Str("dynamicRange") ?? "sdr", ["audio"] = withAudio && o.Capabilities.Bool("microphone") == true });
             return $"{o.Name}: {(r.Ok ? CameraTile.Format(f) : $"unchanged, {CameraTile.Format(o.State.Obj("format"))}. {r.Message ?? r.Code}")}";
         }));
         return string.Join("\n", lines);
@@ -134,14 +151,24 @@ sealed class Inspector : UserControl
         var current = camera.State.Obj("format");
         foreach (var f in (active.Arr("formats")).OfType<JsonObject>())
             foreach (var fps in f.Arr("fps").Select(v => (int)v!))
-                foreach (var codec in f.Arr("codecs").Strings())
+                foreach (var (codec, range) in f.Arr("codecs").Strings().SelectMany(c => f.Arr("dynamicRanges").Strings().DefaultIfEmpty("sdr").Where(r => r == "sdr" || c == "hevc").Select(r => (c, r))))
                 {
                     long w = f.Int("width") ?? 0, h = f.Int("height") ?? 0;
-                    var option = new JsonObject { ["width"] = w, ["height"] = h, ["fps"] = fps, ["codec"] = codec, ["bitrate"] = (long)(w * h * fps * (codec == "hevc" ? 0.18 : 0.257)) };
+                    var option = new JsonObject { ["width"] = w, ["height"] = h, ["fps"] = fps, ["codec"] = codec, ["bitrate"] = (long)(w * h * fps * (codec == "hevc" ? 0.18 : 0.257)), ["dynamicRange"] = range };
+                    if (formats.Any(k => k.Int("width") == w && CameraTile.Format(k) == CameraTile.Format(option))) continue;
                     formats.Add(option);
                     format.Items.Add($"{CameraTile.Format(option)}, about {option.Int("bitrate") / 1_000_000} Mb/s");
                     if (CameraTile.Format(option) == CameraTile.Format(current)) format.SelectedIndex = formats.Count - 1;
                 }
+        length.Items.Clear();
+        length.Visibility = camera.Can("segment-length") ? Visibility.Visible : Visibility.Collapsed;
+        if (camera.State.Int("segmentSeconds") is { } seconds)
+            foreach (var s in new SortedSet<long> { 30, 60, 120, 300, seconds })
+            {
+                var item = new ComboBoxItem { Content = s < 60 ? $"{s} s" : $"{s / 60} min", Tag = s };
+                length.Items.Add(item);
+                if (s == seconds) length.SelectedItem = item;
+            }
         zoom.Minimum = active.Num("minZoom") ?? 1;
         zoom.Maximum = active.Num("maxZoom") ?? 1;
         zoom.IsEnabled = zoom.Maximum > zoom.Minimum;
@@ -169,11 +196,13 @@ sealed class Inspector : UserControl
         status.Foreground = App.Brush(color);
         var recording = c.Busy;
         var online = c.Link(now) == LinkState.Online;
-        foreach (Control locked in (Control[])[lens, format, everywhere, audio, turn, name]) { locked.IsEnabled = online && !recording && (locked != audio || c.Capabilities.Bool("microphone") == true); ToolTipService.SetToolTip(locked, recording ? "Locked while recording" : null); }
+        foreach (Control locked in (Control[])[lens, format, everywhere, audio, turn, length, name]) { locked.IsEnabled = online && !recording && (locked != audio || c.Capabilities.Bool("microphone") == true); ToolTipService.SetToolTip(locked, recording ? "Locked while recording" : null); }
         arm.Content = c.State.Bool("armed") == true ? "Turn camera off" : "Arm camera";
         arm.IsEnabled = online && !recording;
         record.Content = c.RecState == "RECORDING" ? "Stop this camera" : "Record this camera";
         record.IsEnabled = online && c.RecState is "RECORDING" or "READY" or "COMPLETE";
+        caution.Text = Caution(c.State.Obj("format"));
+        caution.Visibility = caution.Text == "" ? Visibility.Collapsed : Visibility.Visible;
         var h = c.Health;
         var clips = c.Manifests.Values.Sum(m => m.Arr("clips").Count);
         facts.Text = string.Join("\n", new[]
