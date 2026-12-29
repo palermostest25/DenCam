@@ -8,7 +8,7 @@ import DenCamCore
     public nonisolated let queue = DispatchQueue(label: "dencam.capture", qos: .userInteractive)
     public let simulated = true
     public let lenses = [
-        Lens(id: "sim-wide", name: "Simulated wide", front: false, minZoom: 1, maxZoom: 5, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1920, height: 1080, fps: [30], codecs: ["hevc"], range: "hlg"), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"])]),
+        Lens(id: "sim-wide", name: "Simulated wide", front: false, minZoom: 1, maxZoom: 5, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1920, height: 1080, fps: [30], codecs: ["hevc"], range: "hlg"), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1280, height: 720, fps: [30], codecs: ["hevc"], range: "hlg")]),
         Lens(id: "sim-front", name: "Simulated front", front: true, minZoom: 1, maxZoom: 1, formats: [.init(width: 1280, height: 720, fps: [30], codecs: ["h264"])]),
     ]
     public var support: ControlSupport { var s = ControlSupport(); (s.focusPoint, s.focusLock, s.exposureLock, s.evMin, s.evMax, s.whiteBalance) = (true, true, true, -2, 2, ["auto", "daylight"]); return s }
@@ -17,7 +17,7 @@ import DenCamCore
 
     private final class Shared: @unchecked Sendable {
         var video: (@Sendable (CMSampleBuffer) -> Void)?, audio: (@Sendable (CMSampleBuffer) -> Void)?
-        var timer: DispatchSourceTimer?, pool: CVPixelBufferPool?, frame: Int64 = 0, begun = CMTime.zero, audioSamples: Int64 = 0
+        var timer: DispatchSourceTimer?, pool: CVPixelBufferPool?, frame: Int64 = 0, begun = CMTime.zero, audioSamples: Int64 = 0, skipped: Int64 = 0
     }
     private nonisolated let shared = Shared()
     public init() {}
@@ -46,7 +46,14 @@ import DenCamCore
     /// Test hooks for what iOS does to a real camera.
     public func simulateLoss(_ code: String, _ message: String) { close(); onEvent?(.lost(code, message)) }
 
+    /// Frames that were never drawn because this computer was busy.
+    public var skipped: Int64 { queue.sync { shared.skipped } }
+    public func simulateStall(_ seconds: Double) { queue.async { Thread.sleep(forTimeInterval: seconds) } }
+
     private nonisolated static func tick(_ s: Shared, _ f: VideoFormat, _ audio: Bool) {
+        // After a stall a real camera goes on with the current time and leaves a gap. It never lags behind for good.
+        let due = Int64((CMClockGetTime(CMClockGetHostTimeClock()) - s.begun).seconds * Double(f.fps))
+        if due > s.frame + 3 { s.skipped += due - s.frame; s.frame = due }
         let pts = s.begun + CMTime(value: s.frame, timescale: CMTimeScale(f.fps))
         guard let pool = s.pool else { return }
         var pixels: CVPixelBuffer?

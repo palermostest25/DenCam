@@ -7,7 +7,7 @@ public struct ClosedSegment: Sendable {
     public let seq: Int, partial: URL, startPtsUs: Int64, durationMs: Int64, frames: Int64, gapBeforeUs: Int64, hasAudio: Bool
 }
 
-public struct RecorderStats: Sendable, Equatable { public var samples: Int64 = 0, dropped: Int64 = 0, bytes: Int64 = 0, lastPts: CMTime = .invalid }
+public struct RecorderStats: Sendable, Equatable { public var samples: Int64 = 0, dropped: Int64 = 0, refused: Int64 = 0, bytes: Int64 = 0, lastPts: CMTime = .invalid }
 
 /// Writes one take as independently playable MP4 files. The next writer is opened before it is needed, so a rollover only
 /// changes which writer receives the next frame and no frame is lost. Call `video`, `audio` and control methods on `queue`.
@@ -32,6 +32,7 @@ public final class SegmentRecorder: @unchecked Sendable {
     private var heldAudio: [CMSampleBuffer] = []
     private var audioAt = CMTime.invalid, audioLost = false
     private var closedBytes: Int64 = 0
+    private var toldLost: Int64 = 0, seenLost: Int64 = 0
     private let lock = NSLock()
     private var shared = RecorderStats()
     private var current: URL?
@@ -96,7 +97,15 @@ public final class SegmentRecorder: @unchecked Sendable {
         lock.lock(); current = nil; lock.unlock()
     }
 
-    public func dropped(_ n: Int64 = 1) { if part != nil { share { $0.dropped += n } } }
+    public func dropped(_ n: Int64 = 1) { if part != nil { lost(told: n) } }
+
+    /// A frame that the camera or encoder reports as lost also leaves a gap in the timestamps. Both are counted, and the
+    /// larger number is reported, so no frame counts twice and none is hidden.
+    private func lost(told: Int64 = 0, seen: Int64 = 0) {
+        toldLost += told
+        seenLost += seen
+        share { $0.dropped = max(toldLost, seenLost) }
+    }
 
     // MARK: Samples
 
@@ -107,11 +116,11 @@ public final class SegmentRecorder: @unchecked Sendable {
         if part == nil || splitNow || pts - part!.first >= segment - CMTimeMultiplyByRatio(frame, multiplier: 1, divisor: 2) { roll(at: pts) }
         guard let p = part else { return }
         guard p.writer.status == .writing else { return fail(p) }
-        guard p.video.isReadyForMoreMediaData else { return share { $0.dropped += 1 } }
+        guard p.video.isReadyForMoreMediaData else { share { $0.refused += 1 }; return lost(told: 1) }
         guard p.video.append(sample) else { return fail(p) }
         if p.last.isValid { // frames the camera itself skipped
             let missed = Int64((CMTimeSubtract(pts, p.last).seconds * Double(format.fps)).rounded()) - 1
-            if missed > 0 { share { $0.dropped += missed } }
+            if missed > 0 { lost(seen: missed) }
         }
         p.last = pts
         p.frames += 1

@@ -106,6 +106,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
     /** Last dropped frame or stall of this take. Copying and previews step back for a minute. */
     @Volatile private var troubleAt: Long? = null
     private var seenDropped = 0L
+    private var loggedDropped = 0L to 0L
     /** An emulator drops frames all the time. Its test shortens this to reach the copying; release builds cannot. */
     private val calmMs = if (BuildConfig.DEBUG) prefs.getLong("calmMs", 60_000) else 60_000L
     private val answers = object : LinkedHashMap<String, MutableList<JsonObject>>() {
@@ -330,6 +331,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
         warned.clear()
         troubleAt = null
         seenDropped = 0
+        loggedDropped = 0L to 0L
         val first = CompletableDeferred<Long>()
         started = first
         stopped = CompletableDeferred()
@@ -415,6 +417,10 @@ class CameraController(private val app: Context) : StudioClient.Events {
             if (idle < 1000) warned.remove("STALL")
             if (idle > 1000 || r.dropped > seenDropped) troubleAt = now
             seenDropped = r.dropped
+            if (r.dropped > loggedDropped.second && now - loggedDropped.first >= 5000) {
+                log("Lost ${r.dropped - loggedDropped.second} frames before ${elapsed() / 1000} s of the take, ${r.dropped} in total. Heat: ${thermal() ?: "unknown"}")
+                loggedDropped = now to r.dropped
+            }
             if (idle > 10_000) interrupt(Issue("CAPTURE_STALLED", "critical", "The camera stopped delivering video"))
             if (free() < HARD_RESERVE) interrupt(Issue("STORAGE_FULL", "critical", "Phone storage is full. Everything recorded so far was finalised."))
             if (now - rateMark.first >= 5000) {

@@ -32,7 +32,7 @@ Read the battery warning in the [headless guide](headless-phone.md) first. Then 
 
 ```sh
 cd tools/headless-pixel
-./headless.sh install DenCam-1.1.0-android.apk
+./headless.sh install DenCam-1.1.1-android.apk
 ./headless.sh open     # unlock in the mirror window, allow permissions, finish setup
 ./headless.sh pair     # paste the link from Studio > Add camera > Copy link
 ```

@@ -82,6 +82,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     /// Last dropped frame or stall of this take. Copying and previews step back for a minute.
     @ObservationIgnored private var troubleAt: Int64?
     @ObservationIgnored private var seenDropped: Int64 = 0
+    @ObservationIgnored private var loggedDropped: (at: Int64, count: Int64) = (0, 0)
     @ObservationIgnored private var answers: [String: [JSON]] = [:]
     @ObservationIgnored private var answerOrder: [String] = []
     @ObservationIgnored private var ticks = 0
@@ -383,7 +384,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         interruption = nil
         error = nil
         warned = []
-        (troubleAt, seenDropped) = (nil, 0)
+        (troubleAt, seenDropped, loggedDropped) = (nil, 0, (0, 0))
         let first = Signal<Int64>()
         firstFrame = first
         ended = Signal<Bool>()
@@ -463,6 +464,10 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
             if idle < 1000 { warned.remove("STALL") }
             if idle > 1000 || s.dropped > seenDropped { troubleAt = now }
             seenDropped = s.dropped
+            if s.dropped > loggedDropped.count, now - loggedDropped.at >= 5000 {
+                log("Lost \(s.dropped - loggedDropped.count) frames before \(String(format: "%.1f", Double(elapsed(s)) / 1000)) s of the take, \(s.dropped) in total, \(s.refused) of them refused by the encoder. Heat: \(Self.thermal)")
+                loggedDropped = (now, s.dropped)
+            }
             if idle > 10_000 { interrupt(Issue("CAPTURE_STALLED", "The camera stopped delivering video")) }
             if free() < Self.hardReserve { interrupt(Issue("STORAGE_FULL", "Phone storage is full. Everything recorded so far was finalised.")) }
             if now - rateMark.at >= 5000 { rate = rateMark.at == 0 ? 0 : (s.bytes - rateMark.bytes) * 1000 / (now - rateMark.at); rateMark = (now, s.bytes) }

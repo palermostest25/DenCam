@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0
+## 1.1.1
 
 Every planned function is now in. **Still tested with simulated and synthetic cameras only**, except OBS, which ran for real. Run the physical test plan with your own phones before a gig.
 
@@ -13,6 +13,7 @@ Every planned function is now in. **Still tested with simulated and synthetic ca
 - **Setups:** save and restore the names, lenses, zoom and formats of all cameras.
 - **File length** from 15 seconds to 5 minutes, a framing window for a second screen, global shortcuts, adjustable alerts, warnings for a weak connection, slow copies and a laptop on battery.
 - **Volume keys** on Android start and stop a phone with a broken screen, with vibration as the answer.
+- **Phone logs** say when frames were lost and how hot the phone was. The iPhone no longer counts some lost frames twice.
 - **Updates:** Studio downloads a new version and checks it when you ask. Phones can check too. Nothing installs by itself.
 
 Version 1.0 and 1.1 apps work together. Install the new version over the old one; recordings, pairing and settings stay.
