@@ -8,6 +8,7 @@ Made for leaving right after the set. **Still tested with simulated and syntheti
 - **All phones copy during the recording.** This is now on by default, for up to four phones at once and as fast as each one needs. The update turns it on once; you can turn it off again in Settings.
 - **Ready for editing by itself:** when everything is on the drive, Studio finds the DJ recording in the folder you chose, lines it up, cuts it to the footage and writes the files for DaVinci Resolve, Final Cut Pro and Premiere Pro.
 - **"You can pack up":** Studio says when all footage is on the drive and checked, and before that what is still missing.
+- Fixed on Android: stopping right after a new file had begun could leave a last file with one frame and no length.
 - Fixed: after deleting verified files from a phone, Studio could lose their timing, and the export for editing left them out.
 
 Update Studio and the phones. Install the new version over the old one; recordings, pairing and settings stay.

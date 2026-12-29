@@ -69,11 +69,13 @@ class SegmentRecorder(val format: VideoFormat, private val withAudio: Boolean, p
         }
 
         fun close(): ClosedSegment {
+            val end = if (endUs != Long.MAX_VALUE) endUs else lastVideoUs + frameUs
+            // An empty last sample tells the container how long the final frame lasts. Without it a file with a single frame has no length.
+            if (frames > 0) muxer.writeSampleData(videoTrack, ByteBuffer.allocateDirect(1), MediaCodec.BufferInfo().apply { set(0, 0, end - startUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM) })
             muxer.stop()
             muxer.release()
             raf.fd.sync()
             raf.close()
-            val end = if (endUs != Long.MAX_VALUE) endUs else lastVideoUs + frameUs
             return ClosedSegment(seq, file, startUs - firstPtsUs, (end - startUs) / 1000, frames, gapUs, audioSamples > 0)
         }
 

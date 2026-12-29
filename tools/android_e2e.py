@@ -210,6 +210,7 @@ async def main():
         print(f"{c['file']} {c['bytes']/1e6:.1f} MB {rate:.0f} Mb/s | {v['codec_name']} {v['width']}x{v['height']} frames={v['nb_read_packets']} (manifest {c['frames']}) "
               f"dur={duration:.3f}s manifest={c['durationMs']}ms gap={c['gapBeforeUs']}us audio={'audio' in streams} decode_errors={errors or 'none'}")
         assert int(v["nb_read_packets"]) == c["frames"] and not errors
+        assert abs(float(v["duration"]) * 1000 - c["durationMs"]) < 40, f"the picture lasts {v['duration']} s"
     seqs = [c["seq"] for c in clips]
     assert seqs == list(range(1, len(clips) + 1))
     for x, y in zip(clips, clips[1:]):
