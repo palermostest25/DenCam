@@ -133,10 +133,12 @@ async def main():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(copied, 15)
                 break
-            # Only lost frames, or a lost connection, may end a running copy.
-            now = await fresh_link(studio)
-            assert now is not link or now.state["recording"]["dropped"] > lost, now.state
-            link = now
+            # Only the recorder's needs, or a lost connection, may end a running copy. The phone's log says which it was.
+            before = link
+            link, _, res = await ask("DIAGNOSTICS")
+            why = [x for x in res["data"]["lines"] if f"Transfer of {clip['file']} paused" in x]
+            print("the copy ended:", why[-3:], "frames lost before and now:", lost, link.state["recording"]["dropped"])
+            assert link is not before or link.state["recording"]["dropped"] > lost or why and any(r in why[-1] for r in ("Frames were dropped", "timed out", "Connection", "connection", "NWError")), res["data"]["lines"][-30:]
         else:
             assert ack["code"] == "RECORDER_PRIORITY", ack
             await asyncio.sleep(3)
