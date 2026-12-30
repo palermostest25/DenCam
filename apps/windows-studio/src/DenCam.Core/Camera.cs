@@ -112,7 +112,25 @@ public sealed class Camera(PairedCamera paired)
         }
     }
 
-    internal void SetPreview(byte[] jpeg, int rotation, long now) { Preview = jpeg; PreviewRotation = rotation; PreviewAt = now; PreviewCount++; }
+    readonly Queue<long> arrivals = [];
+    /// <summary>How old the newest picture was when it arrived. Null until the clocks are compared.</summary>
+    public double? PreviewDelayMs { get; private set; }
+    /// <summary>Pictures per second that really arrived, over the last two seconds.</summary>
+    public double PreviewRate { get { var now = Studio.Now; lock (arrivals) return arrivals.Count(t => now - t <= 2000) / 2.0; } }
+
+    /// <summary>A new picture has arrived. Raised on a network thread.</summary>
+    public event Action? PreviewArrived;
+
+    internal void SetPreview(byte[] jpeg, int rotation, long now, long? takenAt = null)
+    {
+        Preview = jpeg;
+        PreviewRotation = rotation;
+        PreviewAt = now;
+        PreviewCount++;
+        lock (arrivals) { arrivals.Enqueue(now); while (arrivals.Count > 80) arrivals.Dequeue(); }
+        PreviewDelayMs = takenAt is { } t && Clock is { } k ? Math.Max(0, now - (t - k.Offset)) : null;
+        PreviewArrived?.Invoke();
+    }
 
     internal void Ping(long id, long now) { lock (Gate) { pings[id] = now; if (pings.Count > 32) pings.Remove(pings.Keys.Min()); } }
     internal void Pong(long id, long mono, long now)

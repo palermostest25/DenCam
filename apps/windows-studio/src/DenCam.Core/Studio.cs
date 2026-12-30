@@ -57,6 +57,8 @@ public sealed class StudioSettings
     public bool FinishAutomatically { get; set; } = true;
     /// <summary>Where the DJ software saves its recordings; empty when none was chosen.</summary>
     public string DjFolder { get; set; } = "";
+    /// <summary>auto, smooth or saver; how good the preview pictures are.</summary>
+    public string PreviewQuality { get; set; } = "auto";
     public int Revision { get; set; }
     public int BatteryWarning { get; set; } = 20;
     public int BatteryCritical { get; set; } = 10;
@@ -314,7 +316,7 @@ public sealed partial class Studio : IAsyncDisposable
         {
             var f = await c.ReceiveAsync();
             if (f.Type != "PREVIEW") continue;
-            if (f.Body is [0xFF, 0xD8, ..]) camera.SetPreview(f.Body, (int)(f.Header.Int("rotation") ?? 0), Now);
+            if (f.Body is [0xFF, 0xD8, ..]) camera.SetPreview(f.Body, (int)(f.Header.Int("rotation") ?? 0), Now, f.Header.Int("monoMs"));
             await c.SendAsync(new() { ["type"] = "PREVIEW_ACK", ["seq"] = f.Header.Int("seq") });
         }
     }

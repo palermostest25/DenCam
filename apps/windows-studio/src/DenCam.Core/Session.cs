@@ -81,10 +81,11 @@ public sealed partial class Studio
         foreach (var c in Cameras.Where(c => c.Connected))
         {
             var want = Interlocked.Read(ref c.LiveUntil) > now ? c.Can("live-preview") ? "live" : "focus" : Volatile.Read(ref c.Viewers) > 0 ? "focus" : "grid";
-            if (c.State.Obj("preview").Str("mode") is not { } mode || mode == want) continue;
+            var quality = c.Can("preview-quality") ? Settings.PreviewQuality : null;
+            if (c.State.Obj("preview") is not { } p || p.Str("mode") is not { } mode || mode == want && (quality == null || p.Str("quality") == quality)) continue;
             var asked = Interlocked.Read(ref c.PreviewAskedAt);
             if (now - asked <= 3000 || Interlocked.CompareExchange(ref c.PreviewAskedAt, now, asked) != asked) continue;
-            _ = CommandAsync(c, "PREVIEW_MODE", new() { ["mode"] = want });
+            _ = CommandAsync(c, "PREVIEW_MODE", quality == null ? new() { ["mode"] = want } : new() { ["mode"] = want, ["quality"] = quality });
         }
     }
     public void Watch(Camera c, bool on) { if (on) Interlocked.Increment(ref c.Viewers); else Interlocked.Decrement(ref c.Viewers); Interlocked.Exchange(ref c.PreviewAskedAt, -10_000); AdjustPreviews(Now); }

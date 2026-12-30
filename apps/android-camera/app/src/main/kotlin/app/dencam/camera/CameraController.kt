@@ -50,6 +50,7 @@ data class Settings(
     val volumeKeys: Boolean = false,
     /** Every file goes to Studio at once and leaves this phone after Studio verified it. For phones with little storage. */
     val direct: Boolean = false,
+    val stabilised: Boolean = false,
 ) {
     /** Short files, so that little has to wait on the phone. */
     val fileSeconds get() = if (direct) minOf(segmentSeconds, 15) else segmentSeconds
@@ -101,6 +102,9 @@ class CameraController(private val app: Context) : StudioClient.Events {
     private var startJob: Job? = null
     private var controls = Controls()
     private var previewMode = "grid"
+    private var previewQuality = "auto"
+    private var previewLimit: String? = null
+    private var dimmed = false
     private var seq = 0L
     private var deviceDegrees = 0
     private var stateSince = mono()
@@ -151,6 +155,9 @@ class CameraController(private val app: Context) : StudioClient.Events {
         publish()
     }
 
+    /** The screen is nearly black on its stand; nobody looks at this phone. */
+    fun setDimmed(on: Boolean) = scope.launch { dimmed = on; applyPreviewMode() }
+
     fun arm() = scope.launch { doArm() }
     fun disarm() = scope.launch { if (!state.busy) doDisarm() }
     fun startLocal(name: String) = scope.launch { runCatching { start(UUID.randomUUID().toString(), name, mono() + 1200) } }
@@ -187,7 +194,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
         val old = settings.value
         val new = change(old)
         saveSettings(new)
-        if (armed && (old.format != new.format || old.lensId != new.lensId || old.audio != new.audio || old.fileSeconds != new.fileSeconds)) openPipeline()
+        if (armed && (old.format != new.format || old.lensId != new.lensId || old.audio != new.audio || old.stabilised != new.stabilised || old.fileSeconds != new.fileSeconds)) openPipeline()
         publish()
     }
     fun deleteVerified(id: String) = scope.launch {
@@ -230,6 +237,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
         recorder?.release()
         recorder = null
         preview.value = null
+        controls = controls.copy(torch = false)
         error = null
         move(RecState.NOT_ARMED)
         CameraService.stop(app)
@@ -252,6 +260,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
             recorder = r
             applyPreviewMode()
             camera.onPreview = { preview.value = it; client.offerPreview(it) }
+            controls = controls.copy(stabilised = s.stabilised)
             camera.open(lens, s.format, r.surface, controls)
             recorderIsOpen = true
         } catch (e: Exception) {
@@ -262,6 +271,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
             return pipelineError(e.message ?: "Camera could not be opened")
         }
         if (error?.code == "CAMERA_UNAVAILABLE") error = null
+        client.send(capabilities())
         evaluate()
     }
 
@@ -505,8 +515,12 @@ class CameraController(private val app: Context) : StudioClient.Events {
                 "lastSampleAgeMs" to r?.lastPtsUs?.takeIf { it > 0 }?.let { (now - it / 1000).coerceAtLeast(0) },
                 "segments" to s.clips.size, "bytes" to (r?.bytesWritten ?: 0),
             ) else null,
-            "preview" to json("mode" to previewMode, "lastFrameAgeMs" to camera.lastFrameMs.takeIf { it > 0 }?.let { (now - it).coerceAtLeast(0) }),
+            "preview" to json("mode" to previewMode, "quality" to previewQuality, "fps" to camera.previewFps, "width" to camera.previewWidth, "limited" to previewLimit, "lastFrameAgeMs" to camera.lastFrameMs.takeIf { it > 0 }?.let { (now - it).coerceAtLeast(0) }),
             "transfers" to json("active" to client.activeUploads, "unverifiedClips" to waiting.size, "unverifiedBytes" to waiting.sumOf { it.bytes }, "held" to copyHold),
+            "controls" to controls.run { json(
+                "exposure" to exposure, "ev" to ev, "iso" to camera.iso, "shutterUs" to camera.shutterUs, "focus" to focus, "focusDistance" to if (focus == "manual") distance else camera.distance,
+                "whiteBalance" to whiteBalance, "temperature" to null, "torch" to torch, "stabilised" to settings.value.stabilised,
+            ) },
             "flags" to flags(), "error" to error?.let { json("code" to it.code, "message" to it.message) },
             "lensId" to lens()?.id, "zoom" to controls.zoom, "rotation" to totalRotation(), "segmentSeconds" to settings.value.fileSeconds, "direct" to settings.value.direct,
         )
@@ -547,9 +561,12 @@ class CameraController(private val app: Context) : StudioClient.Events {
         return json(
             "type" to "CAPABILITIES", "lenses" to camera.lenses.map { it.json() },
             "controls" to json("focusPoint" to (l?.afRegions == true), "focusLock" to (l != null && l.afModes.size > 1), "exposureLock" to (l?.aeLock == true),
-                "evMin" to (l?.run { evRange.lower * evStep } ?: 0f), "evMax" to (l?.run { evRange.upper * evStep } ?: 0f), "whiteBalance" to l?.awb.orEmpty()),
+                "evMin" to (l?.run { evRange.lower * evStep } ?: 0f), "evMax" to (l?.run { evRange.upper * evStep } ?: 0f), "whiteBalance" to l?.whiteBalances.orEmpty(),
+                "isoMin" to (l?.iso?.lower ?: 0), "isoMax" to (l?.iso?.upper ?: 0), "shutterMinUs" to (l?.shutterNs?.let { maxOf(1, it.lower / 1000) } ?: 0),
+                "shutterMaxUs" to (l?.shutterNs?.let { minOf(it.upper / 1000, 1_000_000L / settings.value.format.fps) } ?: 0), "temperatureMin" to 0, "temperatureMax" to 0,
+                "manualFocus" to ((l?.nearest ?: 0f) > 0), "torch" to (l?.torch == true), "stabilisation" to (l?.videoStabilisation == true)),
             "microphone" to app.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE),
-            "features" to listOf("cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct"),
+            "features" to listOf("cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct", "manual-camera", "preview-quality"),
             "limitations" to listOf("Reported by Android for this phone; confirm each format with a test recording"),
         )
     }
@@ -647,27 +664,53 @@ class CameraController(private val app: Context) : StudioClient.Events {
                     if (!l.supports(settings.value.format)) bad("${l.name} does not support ${settings.value.format.label}")
                 }
                 later {
-                    if (zoom != null) controls = controls.copy(zoom = zoom)
+                    if (zoom != null) controls = controls.copy(zoom = lens()?.zoom?.clamp(zoom) ?: zoom)
                     if (lensId != null && lensId != lens()?.id) {
                         saveSettings(settings.value.copy(lensId = lensId))
                         controls = Controls(zoom = zoom ?: 1f)
                         if (armed) openPipeline()
-                        client.send(capabilities())
+                        else client.send(capabilities())
                     } else camera.apply(controls)
                     publish(); null
                 }
             }
-            "SET_EXPOSURE" -> { controls = controls.copy(exposureLocked = args.str("mode") == "locked", ev = args.double("ev")?.toFloat() ?: controls.ev); later { camera.apply(controls); null } }
+            "SET_EXPOSURE" -> {
+                val mode = args.str("mode")
+                if (mode !in setOf("auto", "locked", "manual")) bad("Exposure mode")
+                val l = lens()
+                if (mode == "manual" && l?.iso == null) bad("This lens has no manual exposure")
+                // What is not given stays as the camera measured it, so changing to manual does not make the picture jump.
+                val iso = args.long("iso")?.toInt() ?: if (controls.exposure == "manual") controls.iso else camera.iso ?: controls.iso
+                val shutter = args.long("shutterUs") ?: if (controls.exposure == "manual") controls.shutterUs else camera.shutterUs ?: controls.shutterUs
+                later {
+                    controls = controls.copy(exposure = mode!!, ev = args.double("ev")?.toFloat() ?: controls.ev, iso = l?.iso?.clamp(iso) ?: iso, shutterUs = shutter.coerceIn(1, 1_000_000L / settings.value.format.fps))
+                    camera.apply(controls); publish(); null
+                }
+            }
+            "SET_TORCH" -> {
+                val on = args.bool("on") ?: bad("on is missing")
+                if (lens()?.torch != true) bad("This lens has no light")
+                if (!armed) throw Refusal("NOT_ARMED", "Camera is not armed")
+                later { controls = controls.copy(torch = on); camera.apply(controls); publish(); null }
+            }
+            "SET_STABILISATION" -> {
+                idle()
+                val on = args.bool("on") ?: bad("on is missing")
+                if (on && lens()?.videoStabilisation != true) bad("This lens has no video stabilisation")
+                later { saveSettings(settings.value.copy(stabilised = on)); if (armed) openPipeline(); publish(); null }
+            }
             "SET_FOCUS" -> {
                 val mode = args.str("mode")
-                if (mode !in setOf("auto", "locked", "point")) bad("Focus mode")
+                if (mode !in setOf("auto", "locked", "point", "manual")) bad("Focus mode")
+                if (mode == "manual" && (lens()?.nearest ?: 0f) <= 0) bad("This lens cannot be focused by hand")
+                val distance = (args.double("distance")?.toFloat() ?: camera.distance ?: controls.distance).coerceIn(0f, 1f)
                 val (x, y) = toSensor((args.double("x") ?: 0.5).toFloat().coerceIn(0f, 1f), (args.double("y") ?: 0.5).toFloat().coerceIn(0f, 1f))
-                later { controls = controls.copy(focus = mode!!, focusX = x, focusY = y); camera.apply(controls); null }
+                later { controls = controls.copy(focus = mode!!, focusX = x, focusY = y, distance = distance); camera.apply(controls); publish(); null }
             }
             "SET_WHITE_BALANCE" -> {
                 val mode = args.str("mode")
-                if (mode !in lens()?.awb.orEmpty()) bad("White balance $mode")
-                later { controls = controls.copy(whiteBalance = mode!!); camera.apply(controls); null }
+                if (mode !in lens()?.whiteBalances.orEmpty()) bad("White balance $mode")
+                later { controls = controls.copy(whiteBalance = mode!!); camera.apply(controls); publish(); null }
             }
             "SET_ORIENTATION" -> {
                 idle()
@@ -724,7 +767,9 @@ class CameraController(private val app: Context) : StudioClient.Events {
             "PREVIEW_MODE" -> {
                 val mode = args.str("mode")
                 if (mode !in setOf("off", "grid", "focus", "live")) bad("Preview mode")
-                later { previewMode = mode!!; applyPreviewMode(); null }
+                val quality = args.str("quality") ?: previewQuality
+                if (quality !in setOf("auto", "smooth", "saver")) bad("Preview quality")
+                later { previewMode = mode!!; previewQuality = quality; applyPreviewMode(); publish(); null }
             }
             "LIST_CLIPS" -> { later { sendManifests(); null } }
             "TRANSFER" -> {
@@ -767,10 +812,12 @@ class CameraController(private val app: Context) : StudioClient.Events {
     }
 
     private fun applyPreviewMode() {
-        // On a hot or struggling phone previews slow down first; the recorder always comes first.
-        val hot = thermal() == "serious" || thermal() == "critical" || state == RecState.RECORDING && troubleAt?.let { mono() - it < calmMs } == true
-        camera.previewFull = (previewMode == "focus" || previewMode == "live") && !hot
-        camera.previewIntervalMs = when (previewMode) { "off" -> 0; "live" -> if (hot) 200 else 40; "focus" -> if (hot) 500 else 100; else -> if (hot) 1000 else 400 }
+        val heat = thermal()
+        val struggling = state == RecState.RECORDING && troubleAt?.let { mono() - it < minOf(calmMs, 20_000) } == true
+        val p = Preview.limits(previewMode, previewQuality, dimmed, heat, struggling, client.previewSlow)
+        camera.previewFps = p.fps
+        camera.previewWidth = p.width
+        previewLimit = p.limited
     }
 
     /** Upright preview coordinates back to sensor coordinates. */
@@ -835,14 +882,14 @@ class CameraController(private val app: Context) : StudioClient.Events {
         VideoFormat(prefs.getInt("w", 1920), prefs.getInt("h", 1080), prefs.getInt("fps", 30), prefs.getString("codec", "h264")!!, prefs.getInt("bitrate", 16_000_000), prefs.getString("range", null)),
         prefs.getString("lens", null), prefs.getBoolean("audio", true), prefs.getInt("rotation", 0), prefs.getBoolean("autoArm", true),
         prefs.getBoolean("remoteArm", true), prefs.getBoolean("onboarded", false), prefs.getInt("segment", 60),
-        prefs.getBoolean("volumeKeys", false), prefs.getBoolean("direct", false),
+        prefs.getBoolean("volumeKeys", false), prefs.getBoolean("direct", false), prefs.getBoolean("stabilised", false),
     )
     private fun saveSettings(s: Settings) {
         prefs.edit {
             putString("name", s.name); putInt("w", s.format.width); putInt("h", s.format.height); putInt("fps", s.format.fps); putString("codec", s.format.codec)
             putInt("bitrate", s.format.bitrate); putString("lens", s.lensId); putBoolean("audio", s.audio); putInt("rotation", s.rotation)
             putBoolean("autoArm", s.autoArm); putBoolean("remoteArm", s.remoteArm); putBoolean("onboarded", s.onboarded); putInt("segment", s.segmentSeconds)
-            putString("range", s.format.dynamicRange); putBoolean("volumeKeys", s.volumeKeys); putBoolean("direct", s.direct)
+            putString("range", s.format.dynamicRange); putBoolean("volumeKeys", s.volumeKeys); putBoolean("direct", s.direct); putBoolean("stabilised", s.stabilised)
         }
         settings.value = s
     }

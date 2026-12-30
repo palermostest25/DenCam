@@ -176,3 +176,27 @@ def test_direct_phone_deletes_only_what_was_verified(tmp_path):
             assert (await link.command("TRANSFER", sid, {"clipId": clip["clipId"], "whileRecording": True}))[0]["code"] == "UNKNOWN_CLIP"
             assert (await link.command("STOP", sid))[1]["ok"]
     asyncio.run(go())
+
+
+def test_camera_controls_and_preview_quality(tmp_path):
+    async def go():
+        async with Rig(tmp_path) as r:
+            link = await r.link()
+            assert {"manual-camera", "preview-quality"} <= set(link.caps["features"])
+            assert (await link.command("PREVIEW_MODE", args={"mode": "focus", "quality": "saver"}))[1]["ok"]
+            await link.wait(lambda l: l.state["preview"]["fps"] == 12 and l.state["preview"]["quality"] == "saver", 5)
+            for action, args in (("SET_EXPOSURE", {"mode": "manual", "iso": 800, "shutterUs": 20_000}), ("SET_FOCUS", {"mode": "manual", "distance": 0.8}),
+                                 ("SET_WHITE_BALANCE", {"mode": "manual", "temperature": 4300}), ("SET_TORCH", {"on": True}), ("SET_CAMERA", {"lensId": "1"})):
+                assert (await link.command(action, args=args))[1]["ok"], action
+            await link.wait(lambda l: l.state["lensId"] == "1", 5)
+            c = link.state["controls"]
+            assert (c["iso"], c["shutterUs"], c["focusDistance"], c["temperature"], c["torch"]) == (800, 20_000, 0.8, 4300, True)
+            proto.validate(link.state)
+            proto.validate(link.caps)
+            sid, _, res = await r.studio.record_start(link, "Lens", 100)
+            assert res["ok"]
+            assert (await link.command("SET_CAMERA", args={"lensId": "0"}))[0]["code"] == "RECORDING"
+            assert (await link.command("SET_STABILISATION", args={"on": True}))[0]["code"] == "RECORDING"
+            assert (await link.command("SET_CAMERA", args={"zoom": 1.5}))[1]["ok"]  # zoom works during a recording
+            assert (await link.command("STOP", sid))[1]["ok"]
+    asyncio.run(go())

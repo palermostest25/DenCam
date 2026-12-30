@@ -21,7 +21,7 @@ import kotlinx.serialization.json.longOrNull
 /** DenCam protocol v1. Normative text: docs/protocol-v1.md */
 object Protocol {
     const val MAJOR = 1
-    const val MINOR = 2
+    const val MINOR = 3
     const val DEFAULT_PORT = 47800
     const val CHUNK_BYTES = 4 * 1024 * 1024
     const val GENTLE_CHUNK_BYTES = 512 * 1024
@@ -152,6 +152,29 @@ data class VideoFormat(val width: Int, val height: Int, val fps: Int, val codec:
                 o.long("fps")?.toInt() ?: return null, o.str("codec") ?: return null, o.long("bitrate")?.toInt() ?: return null,
                 o.str("dynamicRange")?.takeIf { it != "sdr" },
             )
+        }
+    }
+}
+
+/** How many preview pictures a phone makes, and how large. The table is in the protocol; the recorder always comes first. */
+data class Preview(val fps: Int, val width: Int, val limited: String? = null) {
+    companion object {
+        fun limits(mode: String, quality: String, dimmed: Boolean, heat: String, struggling: Boolean, slow: Boolean): Preview {
+            if (mode == "off") return Preview(0, 480)
+            val want = when (mode) {
+                "live" -> if (quality == "saver") Preview(15, 960) else Preview(30, 1280)
+                "focus" -> when (quality) { "smooth" -> Preview(30, 1280); "saver" -> Preview(12, 640); else -> Preview(30, 960) }
+                else -> when (quality) { "smooth" -> Preview(30, 960); "saver" -> Preview(5, 480); else -> Preview(15, 640) }
+            }
+            fun atMost(fps: Int, width: Int, why: String) = if (want.fps <= fps && want.width <= width) want else Preview(minOf(want.fps, fps), minOf(want.width, width), why)
+            return when {
+                heat == "critical" -> atMost(2, 480, "The phone is overheating")
+                struggling -> atMost(5, 480, "Frames were dropped a moment ago")
+                heat == "serious" -> atMost(8, 480, "The phone is hot")
+                slow -> atMost(15, 480, "The Wi-Fi is slow")
+                dimmed && mode == "grid" && quality == "auto" -> atMost(8, 640, "The phone saves power while its screen is dimmed")
+                else -> want
+            }
         }
     }
 }

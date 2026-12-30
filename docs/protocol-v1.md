@@ -1,6 +1,6 @@
 # DenCam protocol v1
 
-Current version: **1.2**. Changes since 1.0 are listed at the end.
+Current version: **1.3**. Changes since 1.0 are listed at the end.
 
 Normative description of what travels between **DenCam Camera** (phone, TCP client) and **DenCam Studio**
 (desktop, TCP server). Machine-readable message shapes are in [`protocol/schemas`](../protocol/schemas),
@@ -31,7 +31,7 @@ u32be headerLength | u32be bodyLength | header (UTF-8 JSON object) | body (raw b
 One TLS connection per channel, so a slow file copy cannot block control traffic:
 
 - `control`: exactly one per camera; a new authenticated one replaces the old one.
-- `preview`: JPEG frames, at most one unacknowledged frame in flight.
+- `preview`: JPEG frames, at most two unacknowledged frames in flight. When the link is slower than the camera, pictures are skipped, never queued.
 - `transfer`: one connection per clip being uploaded.
 
 > The transfer channel carries framed chunks over TLS rather than HTTPS requests. It gives the same resumability with one identity, one port and one parser.
@@ -98,15 +98,17 @@ All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown re
 | `SET_FORMAT` | `width,height,fps,codec,bitrate,audio`, `dynamicRange?` | only values from CAPABILITIES; never while recording. `dynamicRange` is `sdr` (default), `hlg` or `log`; the last two need `hevc` |
 | `SET_SEGMENT` | `seconds` 15–300 | length of the files; refused while recording |
 | `SET_DIRECT` | `on` | *Sending straight to Studio*; also during a recording, where the file length changes with the next take |
-| `SET_CAMERA` | `lensId?`, `zoom?` | lens change refused while recording |
-| `SET_EXPOSURE` | `mode: auto\|locked`, `ev?` | |
-| `SET_FOCUS` | `mode: auto\|locked\|point`, `x?`,`y?` | 0–1 in displayed upright preview coordinates |
-| `SET_WHITE_BALANCE` | `mode` | from CAPABILITIES |
+| `SET_CAMERA` | `lensId?`, `zoom?` | lens change refused while recording; zoom always works, on a `combined` lens across all its cameras. A change of lens without `zoom` starts at 1× |
+| `SET_EXPOSURE` | `mode: auto\|locked\|manual`, `ev?`, `iso?`, `shutterUs?` | `manual` keeps the measured value of whatever is not given. The shutter never exceeds one frame |
+| `SET_FOCUS` | `mode: auto\|locked\|point\|manual`, `x?`,`y?`, `distance?` | `x`,`y` 0–1 in displayed upright preview coordinates; `distance` 0 (nearest) to 1 (farthest) |
+| `SET_WHITE_BALANCE` | `mode`, `temperature?` | from CAPABILITIES, `locked` keeps the present colours; `manual` with `temperature` in kelvin where `temperatureMax` is above 0 |
+| `SET_TORCH` | `on` | the light next to the lens; also during a recording |
+| `SET_STABILISATION` | `on` | refused while recording |
 | `SET_ORIENTATION` | `degrees` 0/90/180/270 | extra clockwise rotation; refused while recording |
 | `SET_NAME` | `name` | |
 | `START_AT` | `sessionName`, `startAtMonoMs` | device clock deadline; past deadlines start now and are reported as late |
 | `STOP` | | must name the active session |
-| `PREVIEW_MODE` | `mode: off\|grid\|focus\|live` | `live` is a larger, faster picture for OBS; the phone lowers it when hot or dropping frames |
+| `PREVIEW_MODE` | `mode: off\|grid\|focus\|live`, `quality?: auto\|smooth\|saver` | see *Preview pictures* |
 | `LIST_CLIPS` | | re-sends manifests |
 | `TRANSFER` / `CANCEL_TRANSFER` | `clipId`, `whileRecording?`, `maxBytesPerSec?` | phone dials a `transfer` channel; see *Copying during a recording* |
 | `SYNC_CUE` | `atMonoMs`, `sound` | the screen counts down and turns white for 200 ms at that moment; `sound` adds a short tone. RESULT is sent after the flash with data `{flashMonoMs}`, the measured moment |
@@ -116,6 +118,23 @@ All `*MonoMs` values are the phone's monotonic clock in milliseconds. Unknown re
 Session rules: `START_AT` for the session already recording is accepted without effect; for another session → `SESSION_ACTIVE`; for one that already ended → `SESSION_CLOSED`. `STOP` for a different session → `WRONG_SESSION`; for one already finished → accepted without effect. The RESULT of `STOP` is `ok:false` when the session did not end as `COMPLETE`. A session belongs to the Studio that started it.
 
 **Loss of the control channel never stops a recording.**
+
+### Preview pictures
+
+| Mode | `auto` | `smooth` | `saver` |
+| --- | --- | --- | --- |
+| `grid`, every camera in the overview | 15 per second, 640 wide | 30, 960 | 5, 480 |
+| `focus`, the camera someone looks at | 30, 960 | 30, 1280 | 12, 640 |
+| `live`, for OBS | 30, 1280 | 30, 1280 | 15, 960 |
+
+These are upper limits. The recorder comes first, so the phone goes lower by itself: when hot, for 20 seconds after a dropped frame, when the network is slow, and in `auto` for `grid` while its screen is dimmed. `STATE.preview` reports the limits in force as `fps` and `width`, and `limited` says why in words, or is `null`. Sizes are approximate, because phones scale in whole steps.
+
+### Camera controls
+
+`CAPABILITIES.controls` says what the open lens can do: `isoMin`/`isoMax`, `shutterMinUs`/`shutterMaxUs`, `temperatureMin`/`temperatureMax` (0 = not available), `manualFocus`, `torch`, `stabilisation`. A phone sends CAPABILITIES again when its camera has opened, because some phones know these values only then.
+`STATE.controls` is what the camera is set to. `iso` and `shutterUs` are the values the camera reports now, also in automatic exposure, or `null`.
+
+Each lens has a `factor`: its zoom 1 compared with the main camera, for example 0.5 for an ultra-wide. Shown zoom = `zoom` × `factor`. A lens with `combined: true` changes between the cameras behind it while zooming, also during a recording.
 
 ### Liveness and clocks
 
@@ -169,10 +188,11 @@ File names are built by Studio from IDs and sanitised labels: characters outside
 
 ## 8. Versions
 
-A minor version only adds fields, values for new fields, or actions. Peers ignore what they do not know, so 1.0, 1.1 and 1.2 work together.
+A minor version only adds fields, values for new fields, or actions. Peers ignore what they do not know, so 1.0 to 1.3 work together.
 Studio offers a new function only when the phone lists it in `CAPABILITIES.features`.
 
 | Version | Added |
 | --- | --- |
+| 1.3 | Features `manual-camera`, `preview-quality`; actions `SET_TORCH`, `SET_STABILISATION`; mode `manual` for exposure, focus and white balance; `quality` for `PREVIEW_MODE`; `factor` and `combined` for lenses; more `controls`; `STATE.controls`; `STATE.preview.quality`, `fps`, `width`, `limited`; two pictures in flight |
 | 1.2 | Feature `direct`; action `SET_DIRECT`; `STATE.direct` |
 | 1.1 | `CAPABILITIES.features` (`cue`, `copy-while-recording`, `segment-length`, `live-preview`, `diagnostics`); actions `SYNC_CUE`, `SET_SEGMENT`; `dynamicRange` in formats and clips, `dynamicRanges` in capabilities; preview mode `live`; `whileRecording` and `maxBytesPerSec` for `TRANSFER`; `STATE.segmentSeconds`, `STATE.transfers.held` |

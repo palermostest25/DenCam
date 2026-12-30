@@ -41,9 +41,10 @@ class Connection private constructor(private val socket: SSLSocket) : Closeable 
         const val SILENCE_MS = 15_000
 
         /** Opens TLS and rejects any certificate other than the pinned one during the handshake. */
-        private fun tls(host: String, port: Int, network: Network?, check: (String) -> Boolean): SSLSocket {
+        private fun tls(host: String, port: Int, network: Network?, urgent: Boolean = false, check: (String) -> Boolean): SSLSocket {
             val raw = network?.socketFactory?.createSocket() ?: Socket()
             try {
+                if (urgent) runCatching { raw.trafficClass = 0xA0 } // Wi-Fi sends these as video, ahead of the copies
                 raw.connect(InetSocketAddress(network?.getByName(host) ?: java.net.InetAddress.getByName(host), port), CONNECT_MS)
                 raw.soTimeout = SILENCE_MS
                 raw.tcpNoDelay = true
@@ -66,7 +67,7 @@ class Connection private constructor(private val socket: SSLSocket) : Closeable 
         fun open(channel: String, hosts: List<String>, port: Int, fingerprint: String, network: Network?, name: String, pairing: JsonObject? = null): Connection {
             var last: Exception = ProtocolException("No Studio address known")
             for (host in hosts.distinct()) {
-                val socket = try { tls(host, port, network) { it == fingerprint } } catch (e: Exception) { last = e; continue }
+                val socket = try { tls(host, port, network, channel == "preview") { it == fingerprint } } catch (e: Exception) { last = e; continue }
                 val c = Connection(socket)
                 try {
                     val challenge = c.receive()

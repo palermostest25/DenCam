@@ -10,6 +10,7 @@ import argparse, asyncio, base64, json, os, pathlib, re, shutil, subprocess, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dencam_ref import proto  # noqa: E402
+from dencam_ref.checks import look_and_lenses  # noqa: E402
 from dencam_ref.studio import RefStudio, mono  # noqa: E402
 
 PKG = "app.dencam.camera"
@@ -219,6 +220,7 @@ async def main():
 
     step("File length, sync cue, live picture and copying during a recording")
     await link.wait_state("READY")
+    await look_and_lenses(link)
     assert (await link.command("SET_SEGMENT", args={"seconds": 5}))[0]["accepted"] is False
     assert (await link.command("SET_SEGMENT", args={"seconds": 15}))[1]["ok"]
     await link.wait(lambda c: c.state["segmentSeconds"] == 15 and c.state["state"] == "READY", 15, "15 s files")

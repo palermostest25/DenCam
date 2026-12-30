@@ -17,6 +17,9 @@ One page, no internet needed.
 | iPhone says Interrupted | A call, the lock button or another app took the camera. Everything up to that moment is saved. Open DenCam, dismiss, start it again. Turn on a Focus |
 | Phone is hot | Take the case off, more air, out of the sun or light. Use 1080p30. Charge with a slower charger |
 | Picture is old, REC still counts | Only the preview is slow. The recording is fine |
+| Preview is choppy | Click the camera. **Preview** at the bottom of its settings shows the pictures per second and their age, and a yellow line says why a phone sends less. Use a 5 GHz network, keep the router close, and set **Preview pictures** to Smoothest |
+| Bands or flicker in the picture | Set **Exposure** to Manual and the shutter to 1/50 or 1/100 where mains is 50 Hz, 1/60 or 1/120 where it is 60 Hz. Some LED lights need other values |
+| 0.5× is grey while recording | That needs another lens, and changing it would end the file. On an iPhone choose the lens **Back, all lenses** before the take |
 | Stop is not confirmed | Stop on the phone: hold the dimmed screen for two seconds. Studio closes the session when the phone returns |
 | Drive not connected / different drive | Connect the original drive. Copying continues by itself. For another drive choose its folder; finished files are not moved |
 | Copying is slow | Put laptop and phones near the router, use 5 GHz, copy one phone at a time in Settings, or finish at home |

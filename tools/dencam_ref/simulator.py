@@ -42,6 +42,8 @@ class SimCamera:
         self.mode, self.flags, self.seq, self.battery = "grid", ["SIMULATED"], 0, battery
         self.answers, self.control, self.studio, self.uploads = {}, None, None, {}
         self.rec_task, self.last_preview, self.segment_seconds, self.cues = None, None, 60, []
+        self.quality, self.lens, self.zoom, self.torch, self.stabilised = "auto", "0", 1.0, False, False
+        self.look = {"exposure": "auto", "ev": 0, "iso": 400, "shutterUs": 10_000, "focus": "auto", "focusDistance": 0.5, "whiteBalance": "auto", "temperature": None}
         self.online = asyncio.Event()
         self.online.set()
 
@@ -158,21 +160,30 @@ class SimCamera:
                             await conn.send({"type": "PREVIEW", "seq": n, "monoMs": self.mono(), "width": 640,
                                              "height": 360, "rotation": 0}, body)
                             await conn.recv()
-                        await asyncio.sleep({"focus": 0.1, "live": 0.04}.get(self.mode, 0.5))
+                        await asyncio.sleep(1 / max(1, self.preview()[0]))
                 finally:
                     conn.close()
             except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError, proto.ProtocolError):
                 await asyncio.sleep(1)
 
     # ---- reports ----------------------------------------------------------------
+    def preview(self):
+        """Pictures per second and width, as in the table of the protocol."""
+        return {"off": {"auto": (0, 0)}, "grid": {"auto": (15, 640), "smooth": (30, 960), "saver": (5, 480)},
+                "focus": {"auto": (30, 960), "smooth": (30, 1280), "saver": (12, 640)},
+                "live": {"auto": (30, 1280), "saver": (15, 960)}}[self.mode].get(self.quality, (30, 1280) if self.mode == "live" else (0, 0))
+
     def capabilities(self):
         return {"type": "CAPABILITIES", "microphone": True,
-                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct"], "limitations": ["Simulated camera: no real footage"],
-                "lenses": [{"id": "0", "name": "Simulated wide", "facing": "back", "minZoom": 1.0, "maxZoom": 8.0, "formats": [
+                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct", "manual-camera", "preview-quality"], "limitations": ["Simulated camera: no real footage"],
+                "lenses": [{"id": "0", "name": "Simulated wide", "facing": "back", "minZoom": 1.0, "maxZoom": 8.0, "factor": 1, "combined": False, "formats": [
                     {"width": 1920, "height": 1080, "fps": [30, 60], "codecs": ["h264", "hevc"]},
-                    {"width": 3840, "height": 2160, "fps": [30, 60], "codecs": ["hevc"], "dynamicRanges": ["sdr", "hlg"]}]}],
+                    {"width": 3840, "height": 2160, "fps": [30, 60], "codecs": ["hevc"], "dynamicRanges": ["sdr", "hlg"]}]},
+                           {"id": "1", "name": "Simulated ultra wide", "facing": "back", "minZoom": 1.0, "maxZoom": 2.0, "factor": 0.5, "combined": False,
+                            "formats": [{"width": 1920, "height": 1080, "fps": [30, 60], "codecs": ["h264", "hevc"]}]}],
                 "controls": {"focusPoint": True, "focusLock": True, "exposureLock": True, "evMin": -2.0, "evMax": 2.0,
-                             "whiteBalance": ["auto", "daylight", "incandescent"]}}
+                             "whiteBalance": ["auto", "daylight", "incandescent", "locked"], "isoMin": 50, "isoMax": 3200, "shutterMinUs": 50, "shutterMaxUs": 33_333,
+                             "temperatureMin": 2500, "temperatureMax": 8000, "manualFocus": True, "torch": True, "stabilisation": True}}
 
     def state_msg(self):
         self.seq += 1
@@ -188,10 +199,10 @@ class SimCamera:
         return {"type": "STATE", "seq": self.seq, "monoMs": now, "state": self.state, "armed": self.state != "NOT_ARMED",
                 "visible": True, "sessionId": self.session, "sessionName": self.sessions[self.session]["sessionName"] if self.session else None,
                 "format": self.format, "recording": rec,
-                "preview": {"mode": self.mode, "lastFrameAgeMs": now - self.last_preview if self.last_preview else None},
+                "preview": {"mode": self.mode, "quality": self.quality, "fps": self.preview()[0], "width": self.preview()[1], "limited": None, "lastFrameAgeMs": now - self.last_preview if self.last_preview else None},
                 "transfers": {"active": len(self.uploads), "unverifiedClips": len(waiting), "unverifiedBytes": sum(c["bytes"] for c in waiting),
                               "held": self.hold()},
-                "flags": self.flags, "error": self.error, "lensId": "0", "zoom": 1.0, "rotation": 0, "segmentSeconds": min(15, self.segment_seconds) if self.direct else self.segment_seconds,
+                "flags": self.flags, "error": self.error, "lensId": self.lens, "zoom": self.zoom, "controls": self.look | {"torch": self.torch, "stabilised": self.stabilised}, "rotation": 0, "segmentSeconds": min(15, self.segment_seconds) if self.direct else self.segment_seconds,
                 "direct": self.direct}
 
     def hold(self):
@@ -284,7 +295,7 @@ class SimCamera:
                     raise Refused("INTERRUPTED", "The recording did not complete cleanly")
                 return unclean()
             return None
-        if a in ("SET_FORMAT", "SET_SEGMENT", "SET_ORIENTATION", "ARM", "DISARM") and busy:
+        if a in ("SET_FORMAT", "SET_SEGMENT", "SET_ORIENTATION", "SET_STABILISATION", "ARM", "DISARM") and busy:
             raise Refused("RECORDING", "Not possible while recording")
         if a == "SET_FORMAT":
             self.format = args
@@ -292,6 +303,24 @@ class SimCamera:
             if not 15 <= args["seconds"] <= 300:
                 raise Refused("BAD_REQUEST", "15 to 300 seconds")
             self.segment_seconds = args["seconds"]
+        elif a == "SET_CAMERA":
+            lens = next((x for x in self.capabilities()["lenses"] if x["id"] == args.get("lensId", self.lens)), None)
+            if not lens:
+                raise Refused("UNSUPPORTED", "No such lens")
+            if busy and lens["id"] != self.lens:
+                raise Refused("RECORDING", "Not possible while recording")
+            self.zoom = min(max(args.get("zoom", 1.0 if lens["id"] != self.lens else self.zoom), lens["minZoom"]), lens["maxZoom"])
+            self.lens = lens["id"]
+        elif a == "SET_EXPOSURE":
+            self.look |= {"exposure": args["mode"]} | {k: args[k] for k in ("ev", "iso", "shutterUs") if k in args}
+        elif a == "SET_FOCUS":
+            self.look |= {"focus": args["mode"], "focusDistance": args.get("distance", self.look["focusDistance"])}
+        elif a == "SET_WHITE_BALANCE":
+            self.look |= {"whiteBalance": args["mode"], "temperature": args.get("temperature") if args["mode"] == "manual" else None}
+        elif a == "SET_TORCH":
+            self.torch = args["on"]
+        elif a == "SET_STABILISATION":
+            self.stabilised = args["on"]
         elif a == "SET_DIRECT":
             self.direct = args["on"]
         elif a == "SYNC_CUE":
@@ -310,7 +339,7 @@ class SimCamera:
         elif a == "SET_NAME":
             self.name = args["name"]
         elif a == "PREVIEW_MODE":
-            self.mode = args["mode"]
+            self.mode, self.quality = args["mode"], args.get("quality", self.quality)
         elif a == "PREPARE":
             async def ready():
                 return {"ready": True, "issues": []}

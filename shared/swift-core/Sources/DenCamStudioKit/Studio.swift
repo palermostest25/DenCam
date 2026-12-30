@@ -213,7 +213,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         while true {
             let f = try await c.receive(timeout: nil)
             guard f.type == "PREVIEW" else { continue }
-            if f.body.starts(with: [0xFF, 0xD8]) { camera.show(preview: f.body, rotation: Int(f.header["rotation"].int ?? 0), now: Clock.now) }
+            if f.body.starts(with: [0xFF, 0xD8]) { camera.show(preview: f.body, rotation: Int(f.header["rotation"].int ?? 0), now: Clock.now, takenAt: f.header["monoMs"].int) }
             try await c.send(Frame(["type": "PREVIEW_ACK", "seq": f.header["seq"]]))
         }
     }
@@ -377,9 +377,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     private func adjustPreviews(_ now: Int64) {
         for c in cameras where c.connected && now - c.previewAskedAt > 3000 {
             let want = c.liveUntil > now ? (c.can("live-preview") ? "live" : "focus") : c.viewers > 0 ? "focus" : "grid"
-            guard let mode = c.state?["preview"]["mode"].string, mode != want else { continue }
+            let quality = c.can("preview-quality") ? settings.previewQuality : nil
+            guard let p = c.state?["preview"], let mode = p["mode"].string, mode != want || quality != nil && p["quality"].string != quality else { continue }
             c.previewAskedAt = now
-            Task { await command(c, "PREVIEW_MODE", ["mode": JSON(want)]) }
+            Task { await command(c, "PREVIEW_MODE", quality == nil ? ["mode": JSON(want)] : ["mode": JSON(want), "quality": JSON(quality)]) }
         }
     }
     public func watch(_ c: Camera, _ on: Bool) { c.viewers = max(0, c.viewers + (on ? 1 : -1)); c.previewAskedAt = 0; adjustPreviews(Clock.now) }

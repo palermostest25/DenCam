@@ -15,6 +15,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     private var directOn: Bool? // optional, so settings saved by older versions still load
     /// Every file goes to Studio at once and leaves this phone after Studio verified it. For phones with little storage.
     public var direct: Bool { get { directOn ?? false } set { directOn = newValue } }
+    private var stabilisedOn: Bool?
+    public var stabilised: Bool { get { stabilisedOn ?? false } set { stabilisedOn = newValue } }
     /// Short files, so that little has to wait on the phone.
     public var fileSeconds: Double { direct ? min(segmentSeconds, 15) : segmentSeconds }
     public init() {}
@@ -77,7 +79,12 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     @ObservationIgnored private var ended: Signal<Bool>?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var controls = Controls()
+    @ObservationIgnored private var controlsLens: String?
     @ObservationIgnored private var previewMode = "grid"
+    @ObservationIgnored private var previewQuality = "auto"
+    @ObservationIgnored private var previewLimits = PreviewLimits(15, 640)
+    /// The screen is nearly black on its stand; nobody looks at this phone.
+    @ObservationIgnored public var dimmed = false { didSet { applyPreviewMode() } }
     @ObservationIgnored private var seq: Int64 = 0
     @ObservationIgnored private var stateSince = Mono.now
     @ObservationIgnored private var reopenAt: Int64 = 0
@@ -186,10 +193,10 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         guard !state.busy else { return }
         var s = settings
         change(&s)
-        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.fileSeconds != settings.fileSeconds)
+        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.stabilised != settings.stabilised || s.fileSeconds != settings.fileSeconds)
         settings = s
         save(s, "settings")
-        if reopen { Task { await openPipeline(); client.send(capabilities()) } }
+        if reopen { Task { await openPipeline() } }
         publish()
     }
     public func deleteVerified(_ id: String) {
@@ -243,6 +250,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     private func doDisarm() {
         armed = false
         closeSource()
+        controls.torch = false
         picture = nil
         error = nil
         move(.notArmed)
@@ -269,6 +277,8 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         let s = settings
         guard let lens else { return pipelineError("No usable camera was found") }
         guard lens.supports(s.format) else { return pipelineError("\(lens.name) does not support \(s.format.label)") }
+        if controlsLens != lens.id { controls = Controls(); controls.zoom = lens.startZoom; controlsLens = lens.id }
+        controls.stabilised = s.stabilised
         let take = Take()
         let r = SegmentRecorder(queue: source.queue, format: s.format, audio: s.audio && facts.microphoneAllowed, segmentSeconds: s.fileSeconds) { [weak self, store, io] e in
             let owner = self
@@ -289,6 +299,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
             return pipelineError(error.localizedDescription)
         }
         if error?.code == "CAMERA_UNAVAILABLE" { error = nil }
+        client.send(capabilities()) // what this lens can do is known only now
         evaluate()
     }
 
@@ -576,9 +587,15 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         }
         let last = latestFrame.value
         return ["type": "STATE", "seq": JSON(seq), "monoMs": JSON(now), "state": JSON(state.rawValue), "armed": JSON(armed), "visible": JSON(visible), "sessionId": JSON(showing?.id), "sessionName": JSON(showing?.name),
-                "format": settings.format.json(audio: settings.audio), "recording": recording, "preview": ["mode": JSON(previewMode), "lastFrameAgeMs": last > 0 ? JSON(max(0, now - last)) : .null],
+                "format": settings.format.json(audio: settings.audio), "recording": recording, "preview": ["mode": JSON(previewMode), "quality": JSON(previewQuality), "fps": JSON(previewLimits.fps), "width": JSON(previewLimits.width), "limited": JSON(previewLimits.limited), "lastFrameAgeMs": last > 0 ? JSON(max(0, now - last)) : .null],
                 "transfers": ["active": JSON(client.uploads.count), "unverifiedClips": JSON(waiting.count), "unverifiedBytes": JSON(waiting.reduce(0) { $0 + $1.bytes }), "held": JSON(copyHold)],
-                "flags": .array(flags), "error": error.map { ["code": JSON($0.code), "message": JSON($0.message)] } ?? .null, "lensId": JSON(lens?.id), "zoom": JSON(controls.zoom), "rotation": JSON(rotation), "segmentSeconds": JSON(Int(settings.fileSeconds)), "direct": JSON(settings.direct)]
+                "controls": look, "flags": .array(flags), "error": error.map { ["code": JSON($0.code), "message": JSON($0.message)] } ?? .null, "lensId": JSON(lens?.id), "zoom": JSON(controls.zoom), "rotation": JSON(rotation), "segmentSeconds": JSON(Int(settings.fileSeconds)), "direct": JSON(settings.direct)]
+    }
+
+    private var look: JSON {
+        let c = controls, m = source.measured
+        return ["exposure": JSON(c.exposure.rawValue), "ev": JSON(c.ev), "iso": JSON(m.iso?.rounded()), "shutterUs": JSON(m.shutterUs?.rounded()), "focus": JSON(c.focus.rawValue), "focusDistance": JSON(c.focus == .manual ? c.distance : m.distance),
+                "whiteBalance": JSON(c.whiteBalance), "temperature": JSON(c.whiteBalance == "manual" ? c.temperature : nil), "torch": JSON(c.torch), "stabilised": JSON(settings.stabilised)]
     }
 
     public var isRecording: Bool { state == .recording }
@@ -614,8 +631,10 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         var limits: [JSON] = ["iOS stops the camera when DenCam leaves the screen or the phone locks"]
         if source.simulated { limits.insert("Simulated camera: no real footage", at: 0) }
         return ["type": "CAPABILITIES", "lenses": .array(source.lenses.map(\.json)), "microphone": true, "limitations": .array(limits),
-                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct"],
-                "controls": ["focusPoint": JSON(c.focusPoint), "focusLock": JSON(c.focusLock), "exposureLock": JSON(c.exposureLock), "evMin": JSON(c.evMin), "evMax": JSON(c.evMax), "whiteBalance": .array(c.whiteBalance.map { JSON($0) })]]
+                "features": ["cue", "copy-while-recording", "segment-length", "live-preview", "diagnostics", "direct", "manual-camera", "preview-quality"],
+                "controls": ["focusPoint": JSON(c.focusPoint), "focusLock": JSON(c.focusLock), "exposureLock": JSON(c.exposureLock), "evMin": JSON(c.evMin), "evMax": JSON(c.evMax), "whiteBalance": .array(c.whiteBalance.map { JSON($0) }),
+                             "isoMin": JSON(c.isoMin), "isoMax": JSON(c.isoMax), "shutterMinUs": JSON(c.shutterMinUs), "shutterMaxUs": JSON(c.shutterMaxUs), "temperatureMin": JSON(c.temperatureMin), "temperatureMax": JSON(c.temperatureMax),
+                             "manualFocus": JSON(c.manualFocus), "torch": JSON(c.torch), "stabilisation": JSON(c.stabilisation)]]
     }
 
     // MARK: Network events
@@ -714,23 +733,53 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
                 guard l.supports(settings.format) else { throw bad("\(l.name) does not support \(settings.format.label)") }
             }
             return later { [self] in
-                if switching { controls = Controls(); controls.zoom = zoom ?? 1; try await change { $0.lensId = id }; client.send(capabilities()) }
+                if switching, let l = source.lenses.first(where: { $0.id == id }) {
+                    controls = Controls()
+                    controls.zoom = min(max(zoom ?? l.startZoom, l.minZoom), l.maxZoom)
+                    controlsLens = l.id
+                    try await change { $0.lensId = id }
+                    if !armed { client.send(capabilities()) }
+                }
                 else { if let zoom { controls.zoom = min(max(zoom, lens?.minZoom ?? 1), lens?.maxZoom ?? 1) }; source.apply(controls); publish() }
                 return .null
             }
         case "SET_EXPOSURE":
-            controls.exposureLocked = args["mode"].string == "locked"
+            guard let mode = args["mode"].string.flatMap(Controls.Exposure.init) else { throw bad("Exposure mode") }
+            let able = source.support, m = source.measured, was = controls
+            if mode == .manual {
+                guard able.isoMax > 0 else { throw bad("This lens has no manual exposure") }
+                // What is not given stays as the camera measured it, so changing to manual does not make the picture jump.
+                controls.iso = min(max(args["iso"].double ?? (was.exposure == .manual ? was.iso : m.iso ?? was.iso), able.isoMin), able.isoMax)
+                controls.shutterUs = min(max(args["shutterUs"].double ?? (was.exposure == .manual ? was.shutterUs : m.shutterUs ?? was.shutterUs), able.shutterMinUs), able.shutterMaxUs)
+            }
+            controls.exposure = mode
             controls.ev = min(max(args["ev"].double ?? controls.ev, source.support.evMin), source.support.evMax)
-            return later { [self] in source.apply(controls); return .null }
+            return later { [self] in source.apply(controls); publish(); return .null }
+        case "SET_TORCH":
+            guard let on = args["on"].bool else { throw bad("on is missing") }
+            guard armed else { throw Refusal("NOT_ARMED", "Camera is not armed") }
+            guard source.support.torch else { throw bad("This lens has no light") }
+            controls.torch = on
+            return later { [self] in source.apply(controls); publish(); return .null }
+        case "SET_STABILISATION":
+            try idle()
+            guard let on = args["on"].bool else { throw bad("on is missing") }
+            guard !on || source.support.stabilisation else { throw bad("This lens has no video stabilisation") }
+            return later { [self] in try await change { $0.stabilised = on }; return .null }
         case "SET_FOCUS":
             guard let mode = args["mode"].string.flatMap(Controls.Focus.init) else { throw bad("Focus mode") }
             let p = Self.sensor(min(max(args["x"].double ?? 0.5, 0), 1), min(max(args["y"].double ?? 0.5, 0), 1), rotation)
+            if mode == .manual {
+                guard source.support.manualFocus else { throw bad("This lens cannot be focused by hand") }
+                controls.distance = min(max(args["distance"].double ?? source.measured.distance ?? controls.distance, 0), 1)
+            }
             (controls.focus, controls.focusX, controls.focusY) = (mode, p.x, p.y)
-            return later { [self] in source.apply(controls); return .null }
+            return later { [self] in source.apply(controls); publish(); return .null }
         case "SET_WHITE_BALANCE":
-            guard let mode = args["mode"].string, source.support.whiteBalance.contains(mode) else { throw bad("White balance") }
+            guard let mode = args["mode"].string, source.support.whiteBalance.contains(mode) || mode == "manual" && source.support.temperatureMax > 0 else { throw bad("White balance") }
             controls.whiteBalance = mode
-            return later { [self] in source.apply(controls); return .null }
+            if mode == "manual" { controls.temperature = min(max(args["temperature"].double ?? controls.temperature ?? 5000, source.support.temperatureMin), source.support.temperatureMax) }
+            return later { [self] in source.apply(controls); publish(); return .null }
         case "SET_ORIENTATION":
             try idle()
             guard let d = args["degrees"].int, [0, 90, 180, 270].contains(d) else { throw bad("Orientation") }
@@ -760,7 +809,9 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
             }
         case "PREVIEW_MODE":
             guard let mode = args["mode"].string, ["off", "grid", "focus", "live"].contains(mode) else { throw bad("Preview mode") }
-            return later { [self] in previewMode = mode; applyPreviewMode(); return .null }
+            let quality = args["quality"].string ?? previewQuality
+            guard ["auto", "smooth", "saver"].contains(quality) else { throw bad("Preview quality") }
+            return later { [self] in (previewMode, previewQuality) = (mode, quality); applyPreviewMode(); publish(); return .null }
         case "LIST_CLIPS": return later { [self] in sendManifests(); return .null }
         case "TRANSFER":
             guard let sid, let clip = store[sid]?.present.first(where: { $0.clipId == args["clipId"].string }) else { throw Refusal("UNKNOWN_CLIP", "The clip is not on this phone") }
@@ -795,7 +846,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     private func change(_ edit: (inout CameraSettings) -> Void) async throws {
         var s = settings
         edit(&s)
-        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.fileSeconds != settings.fileSeconds)
+        let reopen = armed && (s.format != settings.format || s.lensId != settings.lensId || s.audio != settings.audio || s.stabilised != settings.stabilised || s.fileSeconds != settings.fileSeconds)
         settings = s
         save(s, "settings")
         if reopen {
@@ -816,14 +867,9 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     }
 
     private func applyPreviewMode() {
-        // On a hot or struggling phone previews slow down first; the recorder always comes first.
-        let hot = ["serious", "critical"].contains(Self.thermal) || state == .recording && troubleAt.map { Mono.now - $0 < calm } == true
-        switch previewMode {
-        case "off": previews.configure(intervalMs: 0, width: 480)
-        case "live": previews.configure(intervalMs: hot ? 200 : 40, width: hot ? 640 : 1280)
-        case "focus": previews.configure(intervalMs: hot ? 500 : 100, width: hot ? 640 : 960)
-        default: previews.configure(intervalMs: hot ? 1000 : 400, width: 480)
-        }
+        let struggling = state == .recording && troubleAt.map { Mono.now - $0 < min(calm, 20_000) } == true
+        previewLimits = .of(mode: previewMode, quality: previewQuality, dimmed: dimmed, heat: Self.thermal, struggling: struggling, slow: client.previewSlow)
+        previews.configure(fps: previewLimits.fps, width: previewLimits.width)
     }
 
     /// Upright preview coordinates back to sensor coordinates.

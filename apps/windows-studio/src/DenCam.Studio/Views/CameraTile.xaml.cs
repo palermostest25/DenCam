@@ -3,20 +3,24 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
-using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
 
 namespace DenCam.Studio.Views;
 
 public sealed partial class CameraTile : UserControl
 {
     public Camera Camera { get; }
-    public CameraTile(Camera c) { Camera = c; InitializeComponent(); Refresh(false); }
-
-    long shown;
-    bool decoding;
+    public CameraTile(Camera c)
+    {
+        Camera = c;
+        InitializeComponent();
+        Refresh(false);
+        // Pictures are drawn as they arrive; everything else follows the timer of the page.
+        var picture = new PreviewPicture(Picture, c, () => Empty.Visibility = Visibility.Collapsed);
+        void Arrived() => DispatcherQueue.TryEnqueue(picture.Draw);
+        Loaded += (_, _) => { c.PreviewArrived -= Arrived; c.PreviewArrived += Arrived; picture.Open(); picture.Draw(); };
+        Unloaded += (_, _) => { c.PreviewArrived -= Arrived; picture.Close(); };
+    }
 
     public static (string Text, string Color) Describe(Camera c, long now)
     {
@@ -72,32 +76,5 @@ public sealed partial class CameraTile : UserControl
         AgeText.Text = age > 2000 && link != LinkState.Offline ? $"Picture is {age / 1000} s old" : "";
         Frame.BorderBrush = selected ? App.Brush("Ink") : c.RecState == "RECORDING" && link == LinkState.Online ? App.Brush("Rec") : App.Brush("Line");
         AutomationProperties.SetName(this, $"{c.Name}, {text}{(alert == null ? "" : ", " + alert.Message)}");
-        if (c.PreviewCount != shown && !decoding) _ = Show(Picture, c, () => shown = c.PreviewCount);
-    }
-
-    async Task Show(Image target, Camera c, Action done)
-    {
-        decoding = true;
-        try
-        {
-            if (c.Preview is not { } jpeg) return;
-            target.Source = await Decode(jpeg, c.PreviewRotation);
-            Empty.Visibility = Visibility.Collapsed;
-        }
-        catch (Exception e) { App.Core.Log($"Preview could not be drawn: {e.Message}"); }
-        finally { decoding = false; done(); }
-    }
-
-    public static async Task<ImageSource> Decode(byte[] jpeg, int rotation)
-    {
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(jpeg));
-        stream.Seek(0);
-        var decoder = await BitmapDecoder.CreateAsync(stream);
-        var turn = new BitmapTransform { Rotation = rotation switch { 90 => BitmapRotation.Clockwise90Degrees, 180 => BitmapRotation.Clockwise180Degrees, 270 => BitmapRotation.Clockwise270Degrees, _ => BitmapRotation.None } };
-        using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, turn, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
-        var source = new SoftwareBitmapSource();
-        await source.SetBitmapAsync(bitmap);
-        return source;
     }
 }

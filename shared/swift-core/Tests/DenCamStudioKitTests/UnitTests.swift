@@ -235,4 +235,32 @@ final class UnitTests: XCTestCase {
             for (n, t) in zip(["resolve-timeline.fcpxml", "final-cut-multicam.fcpxml", "premiere.xml"], texts) { try Data(t.utf8).write(to: URL(fileURLWithPath: out).appendingPathComponent(n)) }
         }
     }
+
+    @MainActor func testZoomButtonsChooseTheRightLens() async {
+        func lens(_ id: String, _ factor: Double, _ low: Double, _ high: Double, combined: Bool = false, facing: String = "back") -> JSON { ["id": JSON(id), "facing": JSON(facing), "factor": JSON(factor), "minZoom": JSON(low), "maxZoom": JSON(high), "combined": JSON(combined)] }
+        func stops(_ lenses: [JSON], _ id: String, _ zoom: Double, _ state: String = "READY") -> [ZoomStop] {
+            let c = Camera(PairedCamera(deviceId: "a", publicKey: "", name: "A", model: "", platform: "ios", pairedAt: Date()))
+            c.capabilities = ["lenses": .array(lenses)]
+            _ = c.accept(["seq": 1, "lensId": JSON(id), "zoom": JSON(zoom), "state": JSON(state)])
+            return c.zoomStops
+        }
+        let phone = [lens("wide", 1, 1, 8), lens("ultra", 0.5, 1, 8), lens("tele", 3, 1, 8), lens("all", 0.5, 1, 16, combined: true), lens("front", 1, 1, 4, facing: "front")]
+        var s = stops(phone, "wide", 1)
+        XCTAssertEqual(s.map(\.label), ["0.5×", "1×", "2×", "3×"])
+        XCTAssertEqual(s.map(\.lensId), ["ultra", "wide", "wide", "tele"])
+        XCTAssertEqual(s.map(\.selected), [false, true, false, false])
+        s = stops(phone, "wide", 1, "RECORDING") // digital zoom instead of a lens change
+        XCTAssertEqual(s.map(\.lensId), ["ultra", "wide", "wide", "wide"])
+        XCTAssertEqual(s.map(\.otherLens), [true, false, false, false])
+        s = stops(phone, "all", 2, "RECORDING") // one zoom across all cameras
+        XCTAssertEqual(s.map(\.zoom), [1, 2, 4, 6])
+        XCTAssertFalse(s.contains { $0.otherLens })
+        XCTAssertTrue(s[1].selected)
+        XCTAssertEqual(stops([lens("0", 1, 0.6, 10, combined: true)], "0", 1).map(\.label), ["0.6×", "1×", "2×"]) // an Android phone with one id for all
+        XCTAssertEqual(stops([lens("wide", 1, 1, 8), lens("ultra", 0.5, 1, 2)], "ultra", 1).map(\.lensId), ["ultra", "wide", "wide"])
+        XCTAssertEqual(stops(phone, "front", 1).map(\.lensId), ["front", "front"])
+
+        XCTAssertEqual(VideoQuality.of(.standard), .standard)
+        XCTAssertEqual(VideoQuality.of(VideoQuality.best.applied(to: .standard)), .best)
+    }
 }

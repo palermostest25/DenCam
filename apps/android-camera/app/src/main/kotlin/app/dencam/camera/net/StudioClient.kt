@@ -25,10 +25,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
@@ -114,6 +116,11 @@ class StudioClient(context: Context, private val scope: CoroutineScope, private 
         }
     }
 
+    private var roundTrip = 0L
+    @Volatile private var slowUntil = 0L
+    /** Pictures take long to arrive, for example because the Wi-Fi is weak or full. */
+    val previewSlow get() = System.nanoTime() / 1_000_000 < slowUntil
+
     fun offerPreview(frame: PreviewFrame) { nextPreview.trySend(frame) }
 
     private fun hosts(s: PairedStudio): Pair<List<String>, Int> {
@@ -162,11 +169,30 @@ class StudioClient(context: Context, private val scope: CoroutineScope, private 
             if (control == null) { delay(300); continue }
             try {
                 open("preview").use { c ->
-                    var seq = 0L
-                    while (control != null) {
-                        val f = withTimeoutOrNull(1000) { nextPreview.receive() } ?: continue
-                        c.send(json("type" to "PREVIEW", "seq" to ++seq, "monoMs" to f.monoMs, "width" to f.width, "height" to f.height, "rotation" to rotation()), f.jpeg)
-                        while (c.receive().header.let { it.str("type") != "PREVIEW_ACK" || it.long("seq") != seq }) Unit
+                    // Two pictures travel at once, so a slow answer does not halve the rate. A third waits here and is replaced by newer ones.
+                    val sent = Channel<Pair<Long, Long>>(Channel.UNLIMITED)
+                    val room = Semaphore(2)
+                    coroutineScope {
+                        val answers = launch {
+                            for ((seq, at) in sent) {
+                                while (c.receive().header.let { it.str("type") != "PREVIEW_ACK" || it.long("seq") != seq }) Unit
+                                val took = System.nanoTime() / 1_000_000 - at
+                                roundTrip = (roundTrip * 7 + took) / 8
+                                if (roundTrip > 300) slowUntil = at + took + 15_000
+                                room.release()
+                            }
+                        }
+                        try {
+                            var seq = 0L
+                            roundTrip = 50 // so that one slow answer right after connecting does not count as a slow network
+                            while (control != null) {
+                                if (withTimeoutOrNull(1000) { room.acquire() } == null) continue
+                                val f = withTimeoutOrNull(1000) { nextPreview.receive() }
+                                if (f == null) { room.release(); continue }
+                                sent.send(++seq to System.nanoTime() / 1_000_000)
+                                c.send(json("type" to "PREVIEW", "seq" to seq, "monoMs" to f.monoMs, "width" to f.width, "height" to f.height, "rotation" to rotation()), f.jpeg)
+                            }
+                        } finally { answers.cancel(); c.close() }
                     }
                 }
             } catch (e: Exception) {

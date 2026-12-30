@@ -317,4 +317,32 @@ public class NewFunctionTests
         Assert.False(r.IsNewer("1.10.0"));
         Assert.Equal(["a"], r.Assets.Keys);
     }
+
+    [Fact]
+    public async Task Lens_buttons_controls_and_preview_quality()
+    {
+        await using var rig = new Rig();
+        await rig.StartSim(1);
+        var c = rig.Studio.Cameras[0];
+        Assert.Equal(["0.5×", "1×", "2×"], c.ZoomStops().Select(s => s.Label));
+        Assert.Equal((true, false), (c.ZoomStops()[1].Selected, c.ZoomStops()[1].OtherLens));
+        var wide = c.ZoomStops()[0];
+        Assert.Equal(("1", true), (wide.LensId, wide.OtherLens));
+        Assert.True((await rig.Studio.CommandAsync(c, "SET_CAMERA", new() { ["lensId"] = wide.LensId, ["zoom"] = wide.Zoom })).Ok);
+        await Rig.Until(() => c.State.Str("lensId") == "1", 5, "other lens");
+        Assert.True(c.ZoomStops()[0].Selected);
+        Assert.Equal(["1", "0", "0"], c.ZoomStops().Select(s => s.LensId));
+        Assert.True((await rig.Studio.CommandAsync(c, "SET_EXPOSURE", new() { ["mode"] = "manual", ["iso"] = 800, ["shutterUs"] = 10_000 })).Ok);
+        await Rig.Until(() => c.State.Obj("controls").Num("iso") == 800, 5, "the phone reports its settings");
+
+        await Rig.Until(() => c.PreviewRate > 8 && c.PreviewDelayMs != null, 10, "smooth overview", () => $"{c.PreviewRate}");
+        Assert.InRange(c.PreviewDelayMs!.Value, 0, 1000);
+        rig.Studio.Settings.PreviewQuality = "saver";
+        await Rig.Until(() => c.State.Obj("preview").Str("quality") == "saver" && c.PreviewRate < 7, 10, "fewer pictures");
+
+        var f = c.State.Obj("format")!;
+        f["bitrate"] = VideoQuality.Bitrate(f, 2);
+        Assert.Equal(2, VideoQuality.Of(f));
+        Assert.Equal(1, VideoQuality.Of(new() { ["width"] = 1920, ["height"] = 1080, ["fps"] = 30, ["codec"] = "h264", ["bitrate"] = 16_000_000 }));
+    }
 }

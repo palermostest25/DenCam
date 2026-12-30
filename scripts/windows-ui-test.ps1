@@ -1,6 +1,6 @@
 # Drives the published Studio through UI Automation with simulated cameras and saves screenshots.
 # The window, clicks, pairing, recording and copying are real; only the phones are simulated.
-param([Parameter(Mandatory)][string]$App, [string]$Out = "ui-test", [string]$Python = "python")
+param([Parameter(Mandatory)][string]$App, [string]$Out = "ui-test", [string]$Python = "python", [int]$Rounds = 5)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 $A = [System.Windows.Automation.AutomationElement]
@@ -43,6 +43,10 @@ function Shot([string]$name) {
     [System.Drawing.Graphics]::FromImage($b).CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $b.Size)
     $b.Save((Join-Path (Resolve-Path $Out) "$name.png"))
 }
+function SelectFirst {
+    $tile = $A::FromHandle($studio.MainWindowHandle).FindAll("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))) | Where-Object { $_.Current.Name -like "*Sim 1*" -or $_.FindFirst("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1"))) } | Select-Object -First 1
+    $tile.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+}
 function WaitFor([scriptblock]$test, [string]$what, [int]$seconds = 40) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $test)) { if ((Get-Date) -gt $end) { throw "Timed out: $what" }; Start-Sleep -Milliseconds 300 }
@@ -71,6 +75,21 @@ try {
     }
     Start-Sleep 2
     Shot "3-ready"
+    # Lens, light and exposure, while nothing records
+    SelectFirst
+    Press (Find "AutomationIdProperty" ("Zoom0.5" + [char]0xD7))
+    Find "NameProperty" ("Zoom 0.5" + [char]0xD7) | Out-Null
+    (Find "AutomationIdProperty" "Torch").GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Start-Sleep 2
+    Shot "3a-lens-and-light"
+    $way = Find "AutomationIdProperty" "Exposure"
+    $way.SetFocus()
+    $way.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Press (Find "NameProperty" "Manual")
+    Start-Sleep 2
+    Shot "3b-manual-exposure"
+    Press (Find "AutomationIdProperty" ("Zoom1" + [char]0xD7))
+    Find "NameProperty" ("Zoom 1.0" + [char]0xD7) | Out-Null
     Press (Find "AutomationIdProperty" "RecordAll")
     WaitFor { Get-ChildItem "$work\studio\sessions\*.json" -ErrorAction SilentlyContinue } "session created"
     Start-Sleep 7
@@ -82,8 +101,7 @@ try {
     Press (Find "AutomationIdProperty" "CloseButton" 15)
     WaitFor { (Get-Content "$work\studio\studio.log" -Raw) -match "Sync cue, Sim 4: flashed" } "sync cue on all phones"
     # The inspector and its larger window
-    $tile = $A::FromHandle($studio.MainWindowHandle).FindAll("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))) | Where-Object { $_.Current.Name -like "*Sim 1*" -or $_.FindFirst("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1"))) } | Select-Object -First 1
-    $tile.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    SelectFirst
     Find "AutomationIdProperty" "OpenFraming" | Out-Null
     (Find "AutomationIdProperty" "SendDirect").GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     WaitFor { (Get-ChildItem "$work\phones" -Recurse -Filter "gone.json" | Get-Content -Raw) -match "[0-9a-f]{8}-" } "files leave the phone with little storage while it records"
@@ -97,12 +115,23 @@ try {
     $framing = $A::RootElement.FindFirst("Children", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1")))
     if (-not $framing) { throw "The framing window did not open" }
     $framing.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    # Opening, closing and leaving views while pictures arrive must never end Studio
+    foreach ($i in 1..$Rounds) {
+        Press (Find "AutomationIdProperty" "NavTransfers")
+        Press (Find "AutomationIdProperty" "NavCameras")
+        Find "AutomationIdProperty" "RecordAll" | Out-Null
+        Start-Sleep -Milliseconds 500
+        SelectFirst
+        Press (Find "AutomationIdProperty" "OpenFraming")
+        Start-Sleep 1
+        $w = $A::RootElement.FindFirst("Children", (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, "Sim 1")))
+        if (-not $w) { throw "The framing window did not open in round $i" }
+        $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    }
+    Find "AutomationIdProperty" "RecordAll" | Out-Null
+    Write-Host "ok: views opened and closed $Rounds times while recording"
     Press (Find "AutomationIdProperty" "RecordAll")
-    Press (Find "NameProperty" "Stop all")
-    Start-Sleep 1
-    # The confirmation button and the main button share a name; the dialog one is a primary button.
-    $dialog = $A::FromHandle($studio.MainWindowHandle).FindFirst("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, "PrimaryButton")))
-    if ($dialog) { Press $dialog }
+    Press (Find "AutomationIdProperty" "PrimaryButton") # the dialog, not the button of the same name behind it
     Press (Find "AutomationIdProperty" "NavTransfers")
     Shot "5-transfers"
     WaitFor { $f = Get-ChildItem $ssd -Recurse -Filter "*.mp4"; $n = $f.Count; $script:same = if ($n -eq $script:last) { $script:same + 1 } else { 0 }; $script:last = $n

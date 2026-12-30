@@ -15,7 +15,8 @@ public final class TLSChannel: FrameChannel, @unchecked Sendable {
     public func close() { connection.cancel() }
 
     public func open(timeout: TimeInterval = 8) async throws {
-        try await Self.limit(timeout, onTimeout: { self.close() }) {
+        let late = Once()
+        try await Self.limit(timeout, onTimeout: { _ = late.first(); self.close() }) {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                     let once = Once()
@@ -24,7 +25,7 @@ public final class TLSChannel: FrameChannel, @unchecked Sendable {
                         case .ready: if once.first() { c.resume() }
                         case .failed(let e): if once.first() { c.resume(throwing: e) }; self.connection.cancel()
                         case .waiting(let e): if once.first() { c.resume(throwing: e) }; self.connection.cancel()
-                        case .cancelled: if once.first() { c.resume(throwing: ProtocolError("OFFLINE", "Connection closed")) }
+                        case .cancelled: if once.first() { c.resume(throwing: ProtocolError("OFFLINE", late.first() ? "Connection closed" : "No answer within \(Int(timeout)) s")) }
                         default: break
                         }
                     }
@@ -86,7 +87,7 @@ public final class TLSChannel: FrameChannel, @unchecked Sendable {
     }
 
     /// Client parameters that accept exactly one certificate. `check` receives the presented fingerprint.
-    public static func pinned(_ check: @escaping @Sendable (String) -> Bool) -> NWParameters {
+    public static func pinned(urgent: Bool = false, _ check: @escaping @Sendable (String) -> Bool) -> NWParameters {
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, done in
@@ -97,6 +98,7 @@ public final class TLSChannel: FrameChannel, @unchecked Sendable {
         tcp.noDelay = true
         tcp.connectionTimeout = 5
         let p = NWParameters(tls: tls, tcp: tcp)
+        if urgent { p.serviceClass = .interactiveVideo } // Wi-Fi sends these ahead of the copies
         p.prohibitedInterfaceTypes = [.cellular]
         return p
     }

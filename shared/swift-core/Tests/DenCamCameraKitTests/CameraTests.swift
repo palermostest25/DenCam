@@ -324,5 +324,50 @@ final class CameraTests: XCTestCase {
         try await rig.phone.pair(hosts: ["127.0.0.1"], port: rig.studio.port, fingerprint: seen, name: "Test", secret: ["code": JSON(offer.code)])
         try await rig.until("connected") { rig.camera != nil }
     }
+
+    /// Everything a camera app offers, asked for by Studio and reported back by the phone.
+    @MainActor func testControlsLensesAndPreview() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        try await rig.pair()
+        let c = rig.camera!, source = rig.source
+        func send(_ action: String, _ args: JSON) async { let o = await rig.studio.command(c, action, args); XCTAssertTrue(o.ok, "\(action): \(o.message ?? "")") }
+        try await rig.until("this lens is described after the camera opened") { c.capabilities?["controls"]["isoMax"].double == 3200 }
+        await send("SET_EXPOSURE", ["mode": "manual"]) // keeps what the camera measured
+        XCTAssertEqual([source.applied.iso, source.applied.shutterUs], [400, 10_000])
+        await send("SET_EXPOSURE", ["mode": "manual", "iso": 99_999, "shutterUs": 20_000])
+        XCTAssertEqual([source.applied.iso, source.applied.shutterUs], [3200, 20_000])
+        await send("SET_FOCUS", ["mode": "manual", "distance": 0.25])
+        await send("SET_WHITE_BALANCE", ["mode": "manual", "temperature": 4300])
+        await send("SET_TORCH", ["on": true])
+        await send("SET_STABILISATION", ["on": true])
+        XCTAssertEqual(source.applied.distance, 0.25)
+        XCTAssertEqual(source.applied.temperature, 4300)
+        XCTAssertTrue(source.applied.torch && source.applied.stabilised)
+        try await rig.until("reported") { c.state?["controls"]["torch"].bool == true && c.state?["controls"]["stabilised"].bool == true && c.state?["controls"]["iso"].double == 3200 }
+
+        // The joined lens starts at 1× and zooms to 0.5× while recording.
+        await send("SET_CAMERA", ["lensId": "sim-all"])
+        XCTAssertEqual(source.applied.zoom, 2)
+        try await rig.until("ready again") { c.recState == .ready && c.zoomStops.first?.label == "0.5×" && c.zoomStops[1].selected }
+        let s = await rig.studio.record("Zoom", [c])
+        XCTAssertTrue(s.cameras[0].started, s.cameras[0].startMessage)
+        XCTAssertFalse(c.zoomStops[0].otherLens)
+        await send("SET_CAMERA", ["zoom": JSON(c.zoomStops[0].zoom)])
+        XCTAssertEqual(source.applied.zoom, 1)
+        let refused = await rig.studio.command(c, "SET_CAMERA", ["lensId": "sim-wide"])
+        XCTAssertEqual(refused.code, "RECORDING")
+        await rig.studio.stop()
+
+        // Slow test computers draw fewer pictures, so only what no old version could do is asked for: it made 2.5 per second.
+        try await rig.until("smooth overview") { c.previewRate > 5 }
+        rig.studio.watch(c, true)
+        try await rig.until("better picture") { c.state?["preview"]["width"].int == 960 || c.state?["preview"]["limited"].string != nil }
+        rig.studio.watch(c, false)
+        rig.phone.dimmed = true
+        try await rig.until("saves power when dimmed") { (c.state?["preview"]["fps"].int ?? 99) <= 8 }
+        rig.studio.settings.previewQuality = "saver"
+        try await rig.until("quality chosen in Studio") { c.state?["preview"]["quality"].string == "saver" && (c.state?["preview"]["fps"].int ?? 99) <= 5 }
+    }
 }
 #endif

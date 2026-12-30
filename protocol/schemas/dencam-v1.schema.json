@@ -322,6 +322,12 @@
           "codecs"
          ]
         }
+       },
+       "factor": {
+        "type": "number"
+       },
+       "combined": {
+        "type": "boolean"
        }
       },
       "required": [
@@ -357,6 +363,33 @@
        "items": {
         "type": "string"
        }
+      },
+      "isoMin": {
+       "type": "number"
+      },
+      "isoMax": {
+       "type": "number"
+      },
+      "shutterMinUs": {
+       "type": "number"
+      },
+      "shutterMaxUs": {
+       "type": "number"
+      },
+      "temperatureMin": {
+       "type": "number"
+      },
+      "temperatureMax": {
+       "type": "number"
+      },
+      "manualFocus": {
+       "type": "boolean"
+      },
+      "torch": {
+       "type": "boolean"
+      },
+      "stabilisation": {
+       "type": "boolean"
       }
      },
      "required": [
@@ -579,6 +612,29 @@
          "type": "null"
         }
        ]
+      },
+      "quality": {
+       "enum": [
+        "auto",
+        "smooth",
+        "saver"
+       ]
+      },
+      "fps": {
+       "type": "integer"
+      },
+      "width": {
+       "type": "integer"
+      },
+      "limited": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -664,6 +720,90 @@
     },
     "direct": {
      "type": "boolean"
+    },
+    "controls": {
+     "type": "object",
+     "properties": {
+      "exposure": {
+       "enum": [
+        "auto",
+        "locked",
+        "manual"
+       ]
+      },
+      "ev": {
+       "type": "number"
+      },
+      "iso": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "shutterUs": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "focus": {
+       "enum": [
+        "auto",
+        "locked",
+        "point",
+        "manual"
+       ]
+      },
+      "focusDistance": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "whiteBalance": {
+       "type": "string"
+      },
+      "temperature": {
+       "anyOf": [
+        {
+         "type": "number"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "torch": {
+       "type": "boolean"
+      },
+      "stabilised": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "exposure",
+      "ev",
+      "iso",
+      "shutterUs",
+      "focus",
+      "focusDistance",
+      "whiteBalance",
+      "temperature",
+      "torch",
+      "stabilised"
+     ]
     }
    },
    "required": [
@@ -1105,7 +1245,9 @@
       "DIAGNOSTICS",
       "SYNC_CUE",
       "SET_SEGMENT",
-      "SET_DIRECT"
+      "SET_DIRECT",
+      "SET_TORCH",
+      "SET_STABILISATION"
      ]
     },
     "args": {

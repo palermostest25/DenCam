@@ -51,7 +51,13 @@ public enum Clock {
     public internal(set) var connected = false
     public private(set) var preview: Data?
     public private(set) var previewRotation = 0
-    public private(set) var previewAt: Int64 = 0
+    /// Not observed: views that show the age refresh twice a second, not with every picture.
+    @ObservationIgnored public private(set) var previewAt: Int64 = 0
+    @ObservationIgnored private var arrivals: [Int64] = []
+    /// How old the newest picture was when it arrived. Nil until the clocks are compared.
+    @ObservationIgnored public private(set) var previewDelayMs: Double?
+    /// Pictures per second that really arrived, over the last two seconds.
+    public var previewRate: Double { let now = Clock.now; return Double(arrivals.filter { now - $0 <= 2000 }.count) / 2 }
     @ObservationIgnored public private(set) var previewCount = 0
     /// Open framing views of this camera; each asks the phone for the better picture.
     @ObservationIgnored public var viewers = 0
@@ -111,7 +117,15 @@ public enum Clock {
         waiting = [:]
     }
 
-    func show(preview jpeg: Data, rotation: Int, now: Int64) { preview = jpeg; previewRotation = rotation; previewAt = now; previewCount += 1 }
+    func show(preview jpeg: Data, rotation: Int, now: Int64, takenAt: Int64? = nil) {
+        preview = jpeg
+        if previewRotation != rotation { previewRotation = rotation }
+        previewAt = now
+        previewCount += 1
+        arrivals.append(now)
+        if arrivals.count > 80 { arrivals.removeFirst(20) }
+        previewDelayMs = takenAt.flatMap { t in clock.map { max(0, Double(now) - (Double(t) - $0.offset)) } }
+    }
     func ping(_ id: Int64, _ now: Int64) { pings[id] = now; if pings.count > 32, let old = pings.keys.min() { pings[old] = nil } }
     func pong(_ id: Int64, mono: Int64, now: Int64) {
         guard let sent = pings.removeValue(forKey: id) else { return }
@@ -158,6 +172,8 @@ public struct StudioSettings: Codable, Sendable, Equatable {
     public var name = Host.name, port = DenCam.defaultPort, autoTransfer = true, parallelTransfers = 4, plannedMinutes = 120
     public var alertSound = true, lastSessionName = "", checkForUpdates = true
     public var copyWhileRecording = true, copyLimitMBps = 0 // 0 follows the bitrate of each phone
+    /// auto, smooth or saver; how good the preview pictures are.
+    public var previewQuality = "auto"
     public var finishAutomatically = true, djFolder = "", djBookmark: Data?, revision = 2
     public var batteryWarning = 20, batteryCritical = 10, storageMargin = 15, muteWarnings = false
     public var shortcuts = false, setups: [SavedSetup] = [], obs = ObsSettings(), cueSound = false
@@ -173,6 +189,7 @@ public struct StudioSettings: Codable, Sendable, Equatable {
         get(.alertSound, &alertSound); get(.lastSessionName, &lastSessionName); get(.checkForUpdates, &checkForUpdates)
         get(.copyWhileRecording, &copyWhileRecording); get(.copyLimitMBps, &copyLimitMBps); get(.batteryWarning, &batteryWarning); get(.batteryCritical, &batteryCritical)
         get(.storageMargin, &storageMargin); get(.muteWarnings, &muteWarnings); get(.shortcuts, &shortcuts); get(.setups, &setups); get(.obs, &obs); get(.cueSound, &cueSound)
+        get(.previewQuality, &previewQuality)
         get(.finishAutomatically, &finishAutomatically); get(.djFolder, &djFolder)
         djBookmark = try? c.decodeIfPresent(Data.self, forKey: .djBookmark)
         // Until 1.1 copying waited for the end of the session unless it was turned on. Now it is the normal way; turning it off again stays off.

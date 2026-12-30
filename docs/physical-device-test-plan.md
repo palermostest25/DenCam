@@ -16,7 +16,7 @@ Write down once: date, DenCam version, router, laptop. Per phone: model, OS vers
 | # | Do | Pass when |
 | --- | --- | --- |
 | 1 | Pair three phones by QR code, one by hand, with no internet on the router | Live pictures; the IDs matched |
-| 2 | Open each camera's settings: every lens, zoom, focus by click, exposure, white balance. Open one in its own window | Picture follows |
+| 2 | Open each camera's settings: every zoom button and lens, focus by click and by hand, manual exposure, white balance, light, stabilisation, all four video qualities. Open one in its own window. Note the pictures per second and their age, with the phone dimmed too | Picture follows at once and is smooth |
 | 3 | Set the gig format on each phone, **Setups > Save current setup**, change something, apply the setup | Everything is back |
 | 4 | **Check cameras** | No "Must fix" |
 | 5 | iPhone: Setup > Diagnostics | Signing date is after your next gig |

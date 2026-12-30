@@ -88,6 +88,11 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     @ObservationIgnored private var found: NWEndpoint?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
     @ObservationIgnored private var picture: PreviewFrame?
+    @ObservationIgnored private var unanswered: [(seq: Int64, at: Int64)] = []
+    @ObservationIgnored private var roundTrip: Int64 = 0
+    @ObservationIgnored private var slowUntil: Int64 = 0
+    /// Pictures take long to arrive, for example because the Wi-Fi is weak or full.
+    var previewSlow: Bool { Mono.now < slowUntil }
     @ObservationIgnored private var pictureWaiter: CheckedContinuation<Void, Never>?
 
     init(identity: DeviceIdentity, info: DeviceInfo) { self.identity = identity; self.info = info }
@@ -129,7 +134,7 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
     private func open(_ channel: String, _ endpoints: [NWEndpoint], _ fingerprint: String, pairing: JSON = .null) async throws -> TLSChannel {
         var problem: Error = ProtocolError("OFFLINE", "No address is known for Studio")
         for e in endpoints {
-            let c = TLSChannel(NWConnection(to: e, using: TLSChannel.pinned { $0 == fingerprint }))
+            let c = TLSChannel(NWConnection(to: e, using: TLSChannel.pinned(urgent: channel == "preview") { $0 == fingerprint }))
             do {
                 try await c.open(timeout: 5)
                 let challenge = try await c.receive(timeout: 8)
@@ -187,6 +192,16 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
         }
     }
 
+    private func answered(_ seq: Int64) {
+        guard let i = unanswered.firstIndex(where: { $0.seq == seq }) else { return }
+        let took = Mono.now - unanswered[i].at
+        unanswered.removeFirst(i + 1)
+        roundTrip = (roundTrip * 7 + took) / 8
+        if roundTrip > 300 { slowUntil = Mono.now + 15_000 }
+        pictureWaiter?.resume()
+        pictureWaiter = nil
+    }
+
     private func previewLoop(_ target: PairedStudio) async {
         while !Task.isCancelled {
             guard control != nil else { try? await Task.sleep(for: .milliseconds(300)); continue }
@@ -194,17 +209,22 @@ public enum StudioLink: Equatable, Sendable { case notPaired, searching(String?)
                 let c = try await open("preview", endpoints(studio ?? target), target.fingerprint)
                 defer { c.close() }
                 var seq: Int64 = 0
+                (unanswered, roundTrip) = ([], 50) // so that one slow answer right after connecting does not count as a slow network
+                let answers = Task { while let a = try? await c.receive(timeout: nil) { if a.type == "PREVIEW_ACK" { answered(a.header["seq"].int ?? 0) } }; c.close() }
+                defer { answers.cancel() }
                 while control != nil, !Task.isCancelled {
-                    if picture == nil {
+                    if let oldest = unanswered.first, Mono.now - oldest.at > 15_000 { throw ProtocolError("OFFLINE", "Studio stopped answering") }
+                    // Two pictures travel at once, so a slow answer does not halve the rate. A third waits here and is replaced by newer ones.
+                    if picture == nil || unanswered.count >= 2 {
                         let poke = Task { try await Task.sleep(for: .seconds(1)); self.pictureWaiter?.resume(); self.pictureWaiter = nil }
                         await withCheckedContinuation { pictureWaiter?.resume(); pictureWaiter = $0 }
                         poke.cancel()
                     }
-                    guard let p = picture else { continue }
+                    guard unanswered.count < 2, let p = picture else { continue }
                     picture = nil
                     seq += 1
+                    unanswered.append((seq, Mono.now))
                     try await c.send(Frame(["type": "PREVIEW", "seq": JSON(seq), "monoMs": JSON(p.monoMs), "width": JSON(p.width), "height": JSON(p.height), "rotation": JSON(delegate?.pictureRotation ?? 0)], p.jpeg))
-                    while true { let a = try await c.receive(timeout: 15); if a.type == "PREVIEW_ACK", a.header["seq"].int == seq { break } }
                 }
             } catch { try? await Task.sleep(for: .seconds(1)) }
         }

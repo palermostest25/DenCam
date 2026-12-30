@@ -25,6 +25,8 @@
 - An operator can stop only cameras that are connected. Others are shown as unconfirmed.
 - Variable frame timing: phones deliver frames with small jitter and DenCam keeps the true timestamps. DaVinci Resolve reads this; a few older editors want constant frame rate.
 
+- **Camera controls** depend on the phone: Studio shows only what the phone reports. Android has no colour temperature in kelvin here, only presets and a lock. Zooming across lenses while recording can show a small jump where one camera takes over from the next, and some phones do not offer every format on the joined lens.
+- **Previews** share the Wi-Fi with the footage copies. On a crowded 2.4 GHz network they get smaller and slower first.
 - **Live pictures for OBS** are previews up to 1280 × 720 with some delay. They are made for a stream with modest demands. The full quality is only in the recording.
 - **Volume keys** start and stop only on Android and only while DenCam is on screen. iOS does not offer this to apps.
 - **HDR (HLG) and Apple Log** are offered only where the phone reports them, and need HEVC. Log needs grading. Mixing SDR, HDR and Log angles costs time in the edit.

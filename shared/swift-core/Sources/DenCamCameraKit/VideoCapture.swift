@@ -67,8 +67,18 @@ import DenCamCore
     }
 
     private func discover() {
+        // The camera that joins all back lenses also knows where one lens takes over from the next.
+        let joined = [AVCaptureDevice.DeviceType.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera].lazy.compactMap { AVCaptureDevice.default($0, for: .video, position: .back) }.first
+        let steps = [1] + (joined?.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue) ?? []), parts = joined?.constituentDevices ?? []
+        let main = parts.firstIndex { $0.deviceType == .builtInWideAngleCamera }.flatMap { $0 < steps.count ? steps[$0] : nil } ?? 1
+        func factor(_ d: AVCaptureDevice) -> Double {
+            guard d.position == .back else { return 1 }
+            if d.isVirtualDevice { return 1 / main }
+            if let i = parts.firstIndex(where: { $0.uniqueID == d.uniqueID }), i < steps.count { return steps[i] / main }
+            return d.deviceType == .builtInUltraWideCamera ? 0.5 : 1
+        }
         let types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera]
-        let found = [AVCaptureDevice.Position.back, .front].flatMap { p in AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: p).devices }
+        let found = [AVCaptureDevice.Position.back, .front].flatMap { p in AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: p).devices } + (joined.map { [$0] } ?? [])
         lenses = found.compactMap { d in
             let formats = [nil, "hlg", "log"].flatMap { range in
                 var rates: [[Int]: Set<Int>] = [:]
@@ -78,7 +88,7 @@ import DenCamCore
                 }
                 return [[1280, 720], [1920, 1080], [3840, 2160]].compactMap { s in rates[s].map { Lens.Format(width: s[0], height: s[1], fps: $0.sorted(), codecs: range == nil ? ["h264", "hevc"] : ["hevc"], range: range) } }
             }
-            return formats.isEmpty ? nil : Lens(id: d.uniqueID, name: d.localizedName, front: d.position == .front, minZoom: 1, maxZoom: min(Double(d.maxAvailableVideoZoomFactor), 8), formats: formats)
+            return formats.isEmpty ? nil : Lens(id: d.uniqueID, name: d.isVirtualDevice ? "Back, all lenses (zoom while recording)" : d.localizedName, front: d.position == .front, minZoom: 1, maxZoom: min(Double(d.maxAvailableVideoZoomFactor), 8 / min(factor(d), 1)), factor: (factor(d) * 10).rounded() / 10, combined: d.isVirtualDevice, formats: formats)
         }
     }
 
@@ -93,10 +103,10 @@ import DenCamCore
     public func open(_ lens: Lens, _ format: VideoFormat, audio: Bool, _ controls: Controls) async throws {
         guard let d = AVCaptureDevice(uniqueID: lens.id) else { throw ProtocolError("CAMERA_UNAVAILABLE", "\(lens.name) is not available") }
         queue.async { [output, weak self] in output.dropped = { Task { @MainActor [weak self] in self?.onEvent?(.dropped) } } }
-        let (session, output, queue) = (session, output, queue)
+        let (session, output, queue, stabilised) = (session, output, queue, controls.stabilised)
         nonisolated(unsafe) let dev = d
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            configuring.async { do { try Self.configure(session, output, queue, dev, format, audio); c.resume() } catch { c.resume(throwing: error) } }
+            configuring.async { do { try Self.configure(session, output, queue, dev, format, audio, stabilised); c.resume() } catch { c.resume(throwing: error) } }
         }
         device = d
         coordinator = AVCaptureDevice.RotationCoordinator(device: d, previewLayer: nil)
@@ -106,11 +116,20 @@ import DenCamCore
         s.exposureLock = d.isExposureModeSupported(.locked)
         (s.evMin, s.evMax) = (max(-4, Double(d.minExposureTargetBias)), min(4, Double(d.maxExposureTargetBias)))
         s.whiteBalance = (d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) ? ["auto"] : []) + (d.isLockingWhiteBalanceWithCustomDeviceGainsSupported ? Self.temperatures.map(\.0) : [])
+        if d.isWhiteBalanceModeSupported(.locked) { s.whiteBalance.append("locked") }
+        if d.isLockingWhiteBalanceWithCustomDeviceGainsSupported { (s.temperatureMin, s.temperatureMax) = (2500, 8000) }
+        if d.isExposureModeSupported(.custom) {
+            (s.isoMin, s.isoMax) = (Double(d.activeFormat.minISO), Double(d.activeFormat.maxISO))
+            (s.shutterMinUs, s.shutterMaxUs) = (max(1, d.activeFormat.minExposureDuration.seconds * 1e6), min(d.activeFormat.maxExposureDuration.seconds, 1 / Double(format.fps)) * 1e6)
+        }
+        s.manualFocus = d.isLockingFocusWithCustomLensPositionSupported
+        s.torch = d.hasTorch && d.isTorchModeSupported(.on)
+        s.stabilisation = d.activeFormat.isVideoStabilizationModeSupported(.standard)
         support = s
         apply(controls)
     }
 
-    private nonisolated static func configure(_ session: AVCaptureSession, _ output: Output, _ queue: DispatchQueue, _ d: AVCaptureDevice, _ format: VideoFormat, _ audio: Bool) throws {
+    private nonisolated static func configure(_ session: AVCaptureSession, _ output: Output, _ queue: DispatchQueue, _ d: AVCaptureDevice, _ format: VideoFormat, _ audio: Bool, _ stabilised: Bool) throws {
         session.stopRunning()
         session.beginConfiguration()
         var committed = false
@@ -132,7 +151,6 @@ import DenCamCore
         if let c = video.connection(with: .video) {
             if c.isVideoRotationAngleSupported(0) { c.videoRotationAngle = 0 } // sensor orientation; the file carries the rotation
             if c.isVideoMirroringSupported { c.automaticallyAdjustsVideoMirroring = false; c.isVideoMirrored = false }
-            if c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .off } // on a stand it only costs heat and latency
         }
         if audio, let mic = AVCaptureDevice.default(for: .audio) {
             let a = AVAudioSession.sharedInstance()
@@ -158,7 +176,11 @@ import DenCamCore
         d.activeVideoMaxFrameDuration = frame
         if best.isVideoHDRSupported { d.automaticallyAdjustsVideoHDREnabled = false; d.isVideoHDREnabled = false }
         if d.isLowLightBoostSupported { d.automaticallyEnablesLowLightBoostWhenAvailable = false } // it would lower the frame rate
+        // Several cameras behind one zoom: change only when the zoom changes, never by surprise because it got dark or someone came close.
+        if d.isVirtualDevice, d.activePrimaryConstituentDeviceSwitchingBehavior != .unsupported { d.setPrimaryConstituentDeviceSwitchingBehavior(.restricted, restrictedSwitchingBehaviorConditions: .videoZoomChanged) }
         d.unlockForConfiguration()
+        // Off by default: on a stand it only costs heat and a little of the picture.
+        if let c = video.connection(with: .video), c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = stabilised && best.isVideoStabilizationModeSupported(.standard) ? .standard : .off }
         session.commitConfiguration()
         committed = true
         session.startRunning()
@@ -170,27 +192,42 @@ import DenCamCore
         defer { d.unlockForConfiguration() }
         let zoom = min(max(c.zoom, 1), Double(d.activeFormat.videoMaxZoomFactor))
         if abs(Double(d.videoZoomFactor) - zoom) > 0.001 { d.ramp(toVideoZoomFactor: zoom, withRate: 8) }
+        if d.hasTorch, d.isTorchModeSupported(.on) { let want: AVCaptureDevice.TorchMode = c.torch && d.isTorchAvailable ? .on : .off; if d.torchMode != want { d.torchMode = want } }
         let point = CGPoint(x: c.focusX, y: c.focusY)
         switch c.focus {
         case .auto:
             if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5) }
             if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
         case .locked: if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
+        case .manual: if d.isLockingFocusWithCustomLensPositionSupported { d.setFocusModeLocked(lensPosition: Float(min(max(c.distance, 0), 1))) }
         case .point:
             if d.isFocusPointOfInterestSupported { d.focusPointOfInterest = point }
             if d.isFocusModeSupported(.autoFocus) { d.focusMode = .autoFocus }
-            if d.isExposurePointOfInterestSupported, !c.exposureLocked { d.exposurePointOfInterest = point }
+            if d.isExposurePointOfInterestSupported, c.exposure == .auto { d.exposurePointOfInterest = point }
         }
-        let exposure: AVCaptureDevice.ExposureMode = c.exposureLocked ? .locked : .continuousAutoExposure
-        if d.isExposureModeSupported(exposure), d.exposureMode != exposure { d.exposureMode = exposure }
+        let exposure: AVCaptureDevice.ExposureMode = c.exposure == .locked ? .locked : .continuousAutoExposure
+        if c.exposure == .manual, d.isExposureModeSupported(.custom) {
+            let f = d.activeFormat, longest = min(f.maxExposureDuration.seconds, d.activeVideoMinFrameDuration.seconds)
+            d.setExposureModeCustom(duration: CMTime(seconds: min(max(c.shutterUs / 1e6, f.minExposureDuration.seconds), longest), preferredTimescale: 1_000_000_000), iso: min(max(Float(c.iso), f.minISO), f.maxISO))
+        } else if d.isExposureModeSupported(exposure), d.exposureMode != exposure { d.exposureMode = exposure }
         d.setExposureTargetBias(min(max(Float(c.ev), d.minExposureTargetBias), d.maxExposureTargetBias))
-        if let t = Self.temperatures.first(where: { $0.0 == c.whiteBalance })?.1, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
+        let kelvin = c.whiteBalance == "manual" ? c.temperature.map { Float($0) } : Self.temperatures.first { $0.0 == c.whiteBalance }?.1
+        if c.whiteBalance == "locked" { if d.isWhiteBalanceModeSupported(.locked) { d.whiteBalanceMode = .locked } }
+        else if let t = kelvin, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
             var g = d.deviceWhiteBalanceGains(for: .init(temperature: t, tint: 0))
             g.redGain = min(max(g.redGain, 1), d.maxWhiteBalanceGain)
             g.greenGain = min(max(g.greenGain, 1), d.maxWhiteBalanceGain)
             g.blueGain = min(max(g.blueGain, 1), d.maxWhiteBalanceGain)
             d.setWhiteBalanceModeLocked(with: g)
         } else if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+    }
+
+    public var measured: Measured {
+        var m = Measured()
+        guard let d = device else { return m }
+        (m.iso, m.shutterUs) = (Double(d.iso), d.exposureDuration.isValid ? d.exposureDuration.seconds * 1e6 : nil)
+        if d.isLockingFocusWithCustomLensPositionSupported { m.distance = Double(d.lensPosition) }
+        return m
     }
 
     public func close() {

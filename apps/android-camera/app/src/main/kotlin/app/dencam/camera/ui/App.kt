@@ -68,6 +68,7 @@ fun App(c: CameraController, offer: PairOffer?, setOffer: (PairOffer?) -> Unit, 
     var stand by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(ui.armed) { keepAwake(ui.armed); if (!ui.armed) stand = false }
     val cue by c.cue.collectAsStateWithLifecycle()
+    LaunchedEffect(stand) { c.setDimmed(stand) }
     LaunchedEffect(stand, cue != null) { dim(if (cue != null) 1f else if (stand) 0.01f else null) }
 
     Surface(color = Ink.base, modifier = Modifier.fillMaxSize()) {

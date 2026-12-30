@@ -8,10 +8,15 @@ import DenCamCore
     public nonisolated let queue = DispatchQueue(label: "dencam.capture", qos: .userInteractive)
     public let simulated = true
     public let lenses = [
-        Lens(id: "sim-wide", name: "Simulated wide", front: false, minZoom: 1, maxZoom: 5, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1920, height: 1080, fps: [30], codecs: ["hevc"], range: "hlg"), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1280, height: 720, fps: [30], codecs: ["hevc"], range: "hlg")]),
+        Lens(id: "sim-wide", name: "Simulated wide", front: false, minZoom: 1, maxZoom: 5, factor: 1, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1920, height: 1080, fps: [30], codecs: ["hevc"], range: "hlg"), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1280, height: 720, fps: [30], codecs: ["hevc"], range: "hlg")]),
+        Lens(id: "sim-ultra", name: "Simulated ultra wide", front: false, minZoom: 1, maxZoom: 2, factor: 0.5, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"])]),
+        Lens(id: "sim-all", name: "Simulated, all lenses", front: false, minZoom: 1, maxZoom: 10, factor: 0.5, combined: true, formats: [.init(width: 1920, height: 1080, fps: [30, 60], codecs: ["h264", "hevc"]), .init(width: 1280, height: 720, fps: [30, 60], codecs: ["h264", "hevc"])]),
         Lens(id: "sim-front", name: "Simulated front", front: true, minZoom: 1, maxZoom: 1, formats: [.init(width: 1280, height: 720, fps: [30], codecs: ["h264"])]),
     ]
-    public var support: ControlSupport { var s = ControlSupport(); (s.focusPoint, s.focusLock, s.exposureLock, s.evMin, s.evMax, s.whiteBalance) = (true, true, true, -2, 2, ["auto", "daylight"]); return s }
+    public var support: ControlSupport { var s = ControlSupport(); (s.focusPoint, s.focusLock, s.exposureLock, s.evMin, s.evMax, s.whiteBalance) = (true, true, true, -2, 2, ["auto", "daylight", "locked"])
+        (s.isoMin, s.isoMax, s.shutterMinUs, s.shutterMaxUs, s.temperatureMin, s.temperatureMax) = (50, 3200, 50, 33_333, 2500, 8000)
+        (s.manualFocus, s.torch, s.stabilisation) = (true, true, true)
+        return s }
     public var rotation = 0
     public var onEvent: ((SourceEvent) -> Void)?
 
@@ -23,10 +28,17 @@ import DenCamCore
     public init() {}
 
     public nonisolated func setHandlers(video: (@Sendable (CMSampleBuffer) -> Void)?, audio: (@Sendable (CMSampleBuffer) -> Void)?) { queue.async { [shared] in shared.video = video; shared.audio = audio } }
-    public func apply(_ controls: Controls) {}
+    public private(set) var applied = Controls()
+    public func apply(_ controls: Controls) { applied = controls }
+    public var measured: Measured {
+        var m = Measured()
+        (m.iso, m.shutterUs, m.distance) = applied.exposure == .manual ? (applied.iso, applied.shutterUs, applied.distance) : (400, 10_000, 0.5)
+        return m
+    }
 
     public func open(_ lens: Lens, _ format: VideoFormat, audio: Bool, _ controls: Controls) async throws {
         close()
+        applied = controls
         let shared = shared
         queue.sync {
             CVPixelBufferPoolCreate(nil, nil, [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: format.width, kCVPixelBufferHeightKey: format.height, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &shared.pool)

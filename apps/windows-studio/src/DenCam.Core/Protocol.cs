@@ -12,7 +12,7 @@ namespace DenCam.Core;
 /// <summary>DenCam protocol v1. Normative text: docs/protocol-v1.md</summary>
 public static partial class Protocol
 {
-    public const int Major = 1, Minor = 2, DefaultPort = 47800, MaxChunk = 4 * 1024 * 1024;
+    public const int Major = 1, Minor = 3, DefaultPort = 47800, MaxChunk = 4 * 1024 * 1024;
     public const string CodeAlphabet = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
     public static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 

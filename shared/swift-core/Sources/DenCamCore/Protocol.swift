@@ -7,7 +7,7 @@ import Crypto
 
 /// DenCam protocol v1. Normative text: docs/protocol-v1.md
 public enum DenCam {
-    public static let major: Int64 = 1, minor: Int64 = 2
+    public static let major: Int64 = 1, minor: Int64 = 3
     public static let defaultPort: UInt16 = 47800
     public static let maxChunk = 4 * 1024 * 1024, gentleChunk = 512 * 1024
     public static let serviceType = "_dencam._tcp"

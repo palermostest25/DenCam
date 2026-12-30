@@ -17,14 +17,14 @@ sealed class FramingWindow : Window
     readonly Image picture = new() { Stretch = Stretch.Uniform };
     readonly TextBlock state = new() { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, warning = new() { Foreground = App.Brush("Warn") };
     readonly Border below;
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(30) };
     readonly Canvas grid = new() { IsHitTestVisible = false };
-    long shown = -1;
-    bool decoding;
+    readonly PreviewPicture drawing;
 
     public FramingWindow(Camera c)
     {
         camera = c;
+        drawing = new(picture, c);
         Title = c.Name;
         AppWindow.SetIcon("Assets/DenCam.ico");
         AppWindow.TitleBar.PreferredTheme = Microsoft.UI.Windowing.TitleBarTheme.Dark;
@@ -37,12 +37,12 @@ sealed class FramingWindow : Window
         below = Plate(warning, HorizontalAlignment.Left, VerticalAlignment.Bottom);
         var over = new Grid { Padding = new(12), Children = { Plate(top, HorizontalAlignment.Left, VerticalAlignment.Top), Plate(thirds, HorizontalAlignment.Right, VerticalAlignment.Top), below } };
         var root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Black), RequestedTheme = ElementTheme.Dark, Children = { picture, grid, over } };
-        root.SizeChanged += (_, e) => Lines(e.NewSize.Width, e.NewSize.Height);
+        root.SizeChanged += (_, e) => Lines(grid, e.NewSize.Width, e.NewSize.Height);
         Content = root;
         timer.Tick += (_, _) => Tick();
         timer.Start();
         App.Core.Watch(c, true);
-        Closed += (_, _) => { timer.Stop(); App.Core.Watch(c, false); };
+        Closed += (_, _) => { timer.Stop(); drawing.Close(); App.Core.Watch(c, false); };
     }
 
     /// <summary>Keeps text readable on top of any picture.</summary>
@@ -52,7 +52,7 @@ sealed class FramingWindow : Window
         Background = new SolidColorBrush(Windows.UI.Color.FromArgb(204, 0, 0, 0)),
     };
 
-    void Lines(double w, double h)
+    internal static void Lines(Canvas grid, double w, double h)
     {
         grid.Children.Clear();
         var brush = new SolidColorBrush(Windows.UI.Color.FromArgb(64, 255, 255, 255));
@@ -71,16 +71,7 @@ sealed class FramingWindow : Window
         var age = camera.PreviewAt == 0 ? 0 : now - camera.PreviewAt;
         warning.Text = camera.Link(now) == LinkState.Offline ? "Offline. This is the last picture." : age > 2000 ? $"Picture is {age / 1000} s old" : "";
         below.Visibility = warning.Text == "" ? Visibility.Collapsed : Visibility.Visible;
-        if (camera.PreviewCount != shown && !decoding) _ = Draw();
-    }
-
-    async Task Draw()
-    {
-        decoding = true;
-        shown = camera.PreviewCount;
-        try { if (camera.Preview is { } jpeg) picture.Source = await CameraTile.Decode(jpeg, camera.PreviewRotation); }
-        catch (Exception e) { App.Core.Log($"Framing window: {e.Message}"); }
-        finally { decoding = false; }
+        drawing.Draw();
     }
 }
 

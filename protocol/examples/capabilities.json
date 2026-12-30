@@ -7,7 +7,9 @@
     "segment-length",
     "live-preview",
     "diagnostics",
-    "direct"
+    "direct",
+    "manual-camera",
+    "preview-quality"
   ],
   "limitations": [
     "Simulated camera: no real footage"
@@ -19,6 +21,8 @@
       "facing": "back",
       "minZoom": 1.0,
       "maxZoom": 8.0,
+      "factor": 1,
+      "combined": false,
       "formats": [
         {
           "width": 1920,
@@ -48,6 +52,29 @@
           ]
         }
       ]
+    },
+    {
+      "id": "1",
+      "name": "Simulated ultra wide",
+      "facing": "back",
+      "minZoom": 1.0,
+      "maxZoom": 2.0,
+      "factor": 0.5,
+      "combined": false,
+      "formats": [
+        {
+          "width": 1920,
+          "height": 1080,
+          "fps": [
+            30,
+            60
+          ],
+          "codecs": [
+            "h264",
+            "hevc"
+          ]
+        }
+      ]
     }
   ],
   "controls": {
@@ -59,7 +86,17 @@
     "whiteBalance": [
       "auto",
       "daylight",
-      "incandescent"
-    ]
+      "incandescent",
+      "locked"
+    ],
+    "isoMin": 50,
+    "isoMax": 3200,
+    "shutterMinUs": 50,
+    "shutterMaxUs": 33333,
+    "temperatureMin": 2500,
+    "temperatureMax": 8000,
+    "manualFocus": true,
+    "torch": true,
+    "stabilisation": true
   }
 }

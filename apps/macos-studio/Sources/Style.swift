@@ -90,15 +90,34 @@ extension Camera {
 /// The newest frame a phone sent, turned upright.
 struct LivePicture: View {
     let camera: Camera
+    @State private var picture: (image: CGImage, rotation: Int)?
+    @State private var decoding = false
+
+    /// Pictures are unpacked off the main thread, one at a time, and always the newest.
+    private func draw() {
+        guard !decoding, let d = camera.preview else { return }
+        decoding = true
+        let count = camera.previewCount, rotation = camera.previewRotation
+        Task {
+            let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let s = CGImageSourceCreateWithData(d as CFData, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(s, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            }.value
+            if let image { picture = (image, rotation) }
+            decoding = false
+            if camera.previewCount != count { draw() }
+        }
+    }
+
     var body: some View {
         GeometryReader { g in
-            if let d = camera.preview, let image = NSImage(data: d) {
-                let turned = camera.previewRotation % 180 != 0
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+            if let picture {
+                let turned = picture.rotation % 180 != 0
+                Image(decorative: picture.image, scale: 1).resizable().interpolation(.medium).aspectRatio(contentMode: .fit)
                     .frame(width: turned ? g.size.height : g.size.width, height: turned ? g.size.width : g.size.height)
-                    .rotationEffect(.degrees(Double(camera.previewRotation))).position(x: g.size.width / 2, y: g.size.height / 2)
+                    .rotationEffect(.degrees(Double(picture.rotation))).position(x: g.size.width / 2, y: g.size.height / 2)
             } else { Text("No picture yet").foregroundStyle(Ink.muted).frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }.accessibilityHidden(true)
+        }.accessibilityHidden(true).onChange(of: camera.preview, initial: true) { draw() }
     }
 }
 

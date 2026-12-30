@@ -21,7 +21,7 @@ laptop power, USB cable for the headless phone, gaffer tape.
 - [ ] Phones mounted where they cannot fall on anyone and get some air. No thick cases
 - [ ] SSD connected, right folder and enough space shown in Studio's header
 - [ ] Laptop: automatic sleep off when the lid closes, system updates paused
-- [ ] Studio: every camera is there with a **moving** picture. Set lens, framing, focus and exposure. Lock exposure if the lights change a lot
+- [ ] Studio: every camera is there with a **moving** picture. Set lens (0.5×, 1×), framing, focus and exposure. Lock exposure if the lights change a lot, or set the shutter by hand if they flicker
 - [ ] iPhone: optional Guided Access against accidental touches
 - [ ] **Check cameras** shows no "Must fix"
 - [ ] Once framed, **Setups > Save current setup**. At the next gig one click brings back names, lenses, zoom and formats. Set exposure and focus again, they depend on the light

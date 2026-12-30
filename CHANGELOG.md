@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0
+
+Smooth pictures in Studio, and the whole camera in your hands from the laptop. **Still tested with simulated and synthetic cameras only.**
+
+- **Smooth previews:** the overview showed 2.5 pictures per second to spare the phones, on Windows with a further delay for drawing. It now shows up to 15, and up to 30 for the camera whose settings are open. Two pictures travel at once, they go ahead of the footage copies on the Wi-Fi, and when the network is slow Studio skips pictures instead of falling behind.
+- **You choose:** **Preview pictures** in the camera settings is Automatic, Smoothest or Save power. In Automatic the overview slows to 8 per second while a phone is dimmed on its stand; the camera you open stays smooth. Studio says why when a phone sends less, and shows how many pictures arrive and how old they are. The recording is never affected.
+- **0.5×, 1×, 2×, 3×** buttons for the lenses a phone has. A new lens in the list of iPhones, **Back, all lenses**, zooms across the cameras during a recording too. Most Android phones do this with their normal back camera.
+- **Manual exposure** with shutter and ISO, **manual focus**, colour temperature (iPhone) and locked white balance, the phone's **light**, and **stabilisation**. Changes show in the picture while you move a slider. Studio shows what the phone really uses, also after a reconnect.
+- **Video quality:** Smaller files, Standard, High or Best, with the size per hour.
+- **Grid lines** in the camera settings.
+- Fixed on iPhone: exposure, focus lock and white balance could stay greyed out in Studio, because the phone described its camera before it had opened.
+- Fixed on Windows: Studio could close by itself while it drew the pictures of the phones. 1.2.0 has this fault too. Phones keep recording when Studio closes.
+- Fixed on macOS: zoom below 1× could not be chosen for phones that offer it.
+
+Update Studio and the phones. Install the new version over the old one; recordings, pairing and settings stay.
+
 ## 1.2.0
 
 Made for leaving right after the set. **Still tested with simulated and synthetic cameras only.**

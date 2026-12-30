@@ -131,4 +131,17 @@ class CoreTest {
         assertThrows(IllegalStateException::class.java) { a.publish(id, File(a.dir(id), "000001.partial").also { mp4(it, false) }, clip(1)) }
         assertThrows(IllegalArgumentException::class.java) { a.begin(session("../../x")) }
     }
+
+    @Test fun previewIsSmoothUnlessThePhoneNeedsHelp() {
+        fun p(mode: String = "grid", quality: String = "auto", dimmed: Boolean = false, heat: String = "nominal", struggling: Boolean = false, slow: Boolean = false) = Preview.limits(mode, quality, dimmed, heat, struggling, slow)
+        assertEquals(Preview(15, 640), p())
+        assertEquals(Preview(30, 960), p("focus", dimmed = true))
+        assertEquals(8, p(dimmed = true).fps)
+        assertEquals(Preview(30, 960), p(quality = "smooth", dimmed = true))
+        assertEquals(Preview(5, 480), p(quality = "saver", heat = "serious"))
+        assertEquals(Preview(2, 480, "The phone is overheating"), p("live", heat = "critical", struggling = true))
+        assertEquals(5, p("focus", struggling = true).fps)
+        assertEquals(480, p("live", slow = true).width)
+        assertEquals(0, p("off").fps)
+    }
 }

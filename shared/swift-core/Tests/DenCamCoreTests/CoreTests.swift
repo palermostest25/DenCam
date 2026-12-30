@@ -137,4 +137,17 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(Clip(s.clips[0].json.with("file", "../../x.mp4")))
         XCTAssertNil(Clip(s.clips[0].json.with("clipId", "../x")))
     }
+
+    func testPreviewIsSmoothUnlessThePhoneNeedsHelp() {
+        func p(_ mode: String = "grid", _ quality: String = "auto", dimmed: Bool = false, heat: String = "nominal", struggling: Bool = false, slow: Bool = false) -> PreviewLimits { .of(mode: mode, quality: quality, dimmed: dimmed, heat: heat, struggling: struggling, slow: slow) }
+        XCTAssertEqual(p(), PreviewLimits(15, 640))
+        XCTAssertEqual(p("focus", dimmed: true), PreviewLimits(30, 960))
+        XCTAssertEqual(p(dimmed: true).fps, 8)
+        XCTAssertEqual(p("grid", "smooth", dimmed: true), PreviewLimits(30, 960))
+        XCTAssertEqual(p("grid", "saver", heat: "serious"), PreviewLimits(5, 480))
+        XCTAssertEqual(p("live", heat: "critical", struggling: true), PreviewLimits(2, 480, "The phone is overheating"))
+        XCTAssertEqual(p("focus", struggling: true).fps, 5)
+        XCTAssertEqual(p("live", slow: true).width, 480)
+        XCTAssertEqual(p("off").fps, 0)
+    }
 }

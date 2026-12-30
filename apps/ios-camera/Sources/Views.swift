@@ -305,7 +305,7 @@ struct StandMode: View {
         .statusBarHidden().persistentSystemOverlays(.hidden)
         .accessibilityElement(children: .ignore).accessibilityIdentifier("StandMode")
         .accessibilityLabel("Stand mode. \(c.state.label). \(action)").accessibilityAction(named: action) { act() }
-        .onAppear(perform: dim).onDisappear(perform: restore)
+        .onAppear { dim(); c.dimmed = true }.onDisappear { restore(); c.dimmed = false }
         .onChange(of: phase) { _, p in if p == .active { dim() } else { restore() } }
     }
 }
