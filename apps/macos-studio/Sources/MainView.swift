@@ -49,6 +49,7 @@ struct CamerasView: View {
     @State private var handled = 0
     @State private var naming = false
     @State private var setupName = ""
+    @State private var setName = ""
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -60,7 +61,11 @@ struct CamerasView: View {
             .onChange(of: model.shortcut?.count, initial: true) { _, n in
                 guard let s = model.shortcut, let n, n > handled else { return }
                 handled = n
-                if (s.which == .record) == (studio.activeSession == nil) { run { await recordOrStop() } }
+                switch s.which {
+                case .record: if studio.activeSession == nil { run { await record() } }
+                case .pause: if studio.activeSession != nil { run { await self.pause() } }
+                case .stop: if studio.activeSession != nil || studio.paused != nil { run { await stop() } }
+                }
             }
             .alert("Save this setup", isPresented: $naming) {
                 TextField("Name", text: $setupName)
@@ -81,7 +86,7 @@ struct CamerasView: View {
     private func cue() async {
         guard await prompter.ask("Show the sync cue?", "All armed phones and this screen count down for four seconds, then flash white together\(studio.settings.cueSound ? " with a short tone" : ""). Do it once after Record all and before the set, with the phones or this screen in view of the cameras.", action: "Start countdown") else { return }
         let r = await studio.syncCue(sound: studio.settings.cueSound)
-        await prompter.tell("Sync cue", r + (studio.activeSession == nil ? "\n\nNothing was recording, so this was only a rehearsal." : "\n\nThe moment is marked in the editor files of this session."))
+        await prompter.tell("Sync cue", r + (studio.activeSession == nil ? "\n\nNothing was recording, so this was only a rehearsal." : "\n\nThe moment is marked in the files for your editor."))
     }
 
     @ViewBuilder private func content(_ now: Int64) -> some View {
@@ -97,12 +102,14 @@ struct CamerasView: View {
                 }.padding(12).background(Ink.rec.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
             }
             if let p = studio.packUp {
+                let pause = studio.paused != nil
                 HStack(spacing: 10) {
                     Image(systemName: p.done ? "checkmark.circle.fill" : "arrow.down.circle").foregroundStyle(p.done ? Ink.ok : Ink.warn)
-                    Text(p.done ? "You can pack up" : "Do not pack up yet").fontWeight(.semibold).fixedSize()
+                    Text(pause ? (p.done ? "Everything so far is safe" : "Break") : studio.footageHere ? "You can pack up" : "Do not pack up yet").fontWeight(.semibold).fixedSize()
                     Text(p.text)
                     Spacer()
-                }.padding(12).background((p.done ? Ink.ok : Ink.warn).opacity(0.14), in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .combine).accessibilityIdentifier("PackUp")
+                    if let e = studio.eventList.first(where: { !studio.sets($0).isEmpty }) { Button("Show files") { Task { await studio.reveal(e.folder, prompter) } }.accessibilityIdentifier("ShowFiles") }
+                }.padding(12).background((p.done ? Ink.ok : Ink.warn).opacity(0.14), in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .contain).accessibilityIdentifier("PackUp")
             }
             if studio.cameras.isEmpty {
                 VStack(spacing: 12) {
@@ -120,28 +127,43 @@ struct CamerasView: View {
     }
 
     private func header(_ now: Int64) -> some View {
-        let session = studio.activeSession, cameras = studio.cameras
-        let ready = cameras.filter { [.ready, .complete].contains($0.recState) && $0.link(now) == .online }.count
-        let recording = cameras.filter { $0.recState == .recording && $0.link(now) != .offline }.count, expected = session?.cameras.filter(\.started).count ?? 0
+        let session = studio.activeSession, cameras = studio.cameras, pause = studio.paused, group = session.flatMap(studio.group)
+        let ready = cameras.filter { [.ready, .complete].contains($0.recState) && $0.link(now) == .online }.count, open = cameras.filter { $0.link(now) == .online }.count
+        let recording = cameras.filter { $0.recState == .recording && $0.link(now) != .offline }.count, expected = studio.expected.count
         // The longest duration a phone reports; Studio does not run a clock of its own.
-        let elapsed = cameras.filter { $0.sessionId == session?.id }.compactMap { $0.state?["recording"]["elapsedMs"].double }.max() ?? 0
+        let running = Set(studio.activeSessions.map(\.id)), elapsed = cameras.filter { running.contains($0.sessionId ?? "") }.compactMap { $0.state?["recording"]["elapsedMs"].double }.max() ?? 0
         return Panel {
             HStack(spacing: 12) {
-                if let session { Text(session.name).font(.title3.weight(.semibold)).lineLimit(1) }
-                else { TextField("Session name", text: $name).textFieldStyle(.roundedBorder).controlSize(.large).frame(maxWidth: 260).onSubmit { studio.settings.lastSessionName = name } }
-                if session != nil {
+                if let session {
+                    Text(session.name).font(.title3.weight(.semibold)).lineLimit(1)
+                    if let group { Text(studio.title(group)).font(.title3).foregroundStyle(Ink.muted).lineLimit(1).accessibilityIdentifier("SetTitle") }
                     Text(Readable.clock(elapsed)).font(.system(size: 26, weight: .bold, design: .monospaced)).foregroundStyle(Ink.rec).fixedSize()
                     Text("\(recording) of \(expected) cameras recording").lineLimit(1).fixedSize().foregroundStyle(recording == expected ? Ink.text : Ink.rec)
-                } else if !cameras.isEmpty { Text("\(ready) of \(cameras.count) cameras ready").foregroundStyle(ready == cameras.count ? Ink.ok : Ink.warn) }
+                } else if let pause {
+                    Text(pause.name).font(.title3.weight(.semibold)).lineLimit(1)
+                    Text("Break after \(studio.sets(pause).last.map(studio.title) ?? "")").foregroundStyle(Ink.warn).lineLimit(1).fixedSize().accessibilityIdentifier("OnBreak")
+                    TextField("Name of the next set", text: $setName, prompt: Text("Name of \(studio.setWord.lowercased()) \(studio.nextSet(pause)), if you like")).labelsHidden().textFieldStyle(.roundedBorder).controlSize(.large).frame(maxWidth: 220).accessibilityIdentifier("SetName")
+                } else {
+                    TextField("Session name", text: $name).textFieldStyle(.roundedBorder).controlSize(.large).frame(maxWidth: 260).onSubmit { studio.settings.lastSessionName = name }
+                    if !cameras.isEmpty { Text("\(ready) of \(cameras.count) cameras ready").foregroundStyle(ready == cameras.count ? Ink.ok : Ink.warn).help(ready < open ? "Record all turns on the cameras that are off, on every phone that shows DenCam." : "") }
+                }
                 Spacer(minLength: 8)
-                Button("Add camera") { pairing = true }.accessibilityIdentifier("AddCamera")
-                Button("Check cameras") { run { await check() } }.disabled(busy || session != nil || !cameras.contains(where: \.connected))
-                Button { run { await recordOrStop() } } label: { Text(session == nil ? "Record all" : "Stop all").fontWeight(.semibold).frame(minWidth: 84) }
-                    .buttonStyle(.borderedProminent).tint(Ink.rec).disabled(busy || session == nil && ready == 0).accessibilityIdentifier("RecordAll")
+                if session == nil {
+                    Button("Add camera") { pairing = true }.accessibilityIdentifier("AddCamera")
+                    Button("Check cameras") { run { await check() } }.disabled(busy || !cameras.contains(where: \.connected)).accessibilityIdentifier("CheckCameras")
+                    if pause != nil { Button("Finish") { run { await stop() } }.disabled(busy).accessibilityIdentifier("FinishEvent") }
+                    Button { run { await record() } } label: { Text(pause.map { "Record \(studio.setWord.lowercased()) \(studio.nextSet($0))" } ?? "Record all").fontWeight(.semibold).frame(minWidth: 84) }
+                        .buttonStyle(.borderedProminent).tint(Ink.rec).disabled(busy || (studio.settings.armAutomatically ? open : ready) == 0).accessibilityIdentifier("RecordAll")
+                } else {
+                    Button("Add camera") { pairing = true }.accessibilityIdentifier("AddCamera")
+                    Button { run { await self.pause() } } label: { Text("Pause").fontWeight(.semibold).frame(minWidth: 70) }.disabled(busy).help("Ends this set on every phone. The next one goes into the same folder.").accessibilityIdentifier("PauseAll")
+                    Button { run { await stop() } } label: { Text("Stop all").fontWeight(.semibold).frame(minWidth: 84) }.buttonStyle(.borderedProminent).tint(Ink.rec).disabled(busy).accessibilityIdentifier("RecordAll")
+                }
             }.controlSize(.large)
             HStack(spacing: 20) {
                 Button { Task { await studio.pickDestination(prompter) } } label: { Text(studio.destinationText).lineLimit(1).truncationMode(.middle) }.buttonStyle(.link)
                 Text(verbatim: LocalAddress.all().first.map { "\($0.interface): \($0.ip):\(String(studio.port))" } ?? "No network. Join the camera Wi-Fi.").foregroundStyle(Ink.muted).fixedSize()
+                if let t = studio.soundText { Label(t.text, systemImage: "waveform").foregroundStyle(t.good ? Ink.ok : Ink.warn).lineLimit(1).accessibilityIdentifier("SoundStatus") }
                 Spacer(minLength: 0)
                 if studio.settings.obs.enabled { ObsMenu() }
                 setups
@@ -153,7 +175,8 @@ struct CamerasView: View {
 
     private func grid(_ now: Int64) -> some View {
         GeometryReader { g in
-            let most = studio.cameras.count <= 1 ? 1 : studio.cameras.count <= 4 ? 2 : 4, columns = min(max(Int(g.size.width / 280), 1), most)
+            let most = studio.cameras.count <= 1 ? 1 : studio.cameras.count <= 4 ? 2 : 4, wanted = studio.settings.tileColumns
+            let columns = wanted > 0 ? min(wanted, max(1, studio.cameras.count)) : min(max(Int(g.size.width / 280), 1), most)
             let rows = (studio.cameras.count + columns - 1) / columns, width = (g.size.width - CGFloat(columns - 1) * 12) / CGFloat(columns)
             let height = min(width * 9 / 16 + 74, max(230, (g.size.height - CGFloat(rows - 1) * 12) / CGFloat(rows)))
             ScrollView {
@@ -177,27 +200,46 @@ struct CamerasView: View {
     }
 
     private func check() async {
-        let r = await studio.preflight(studio.cameras)
-        await prompter.tell(r.allSatisfy { $0.1.data["ready"].bool == true } ? "All cameras are ready" : "Some cameras need attention", describe(r))
+        if studio.settings.armAutomatically { await studio.wake(studio.cameras) }
+        let r = await studio.preflight(studio.cameras), sound = studio.settings.soundSource == "audacity" ? await studio.testSound() : nil
+        await prompter.tell(r.allSatisfy { $0.1.data["ready"].bool == true } && sound?.ok != false ? "Everything is ready" : "Something needs attention", describe(r) + (sound.map { "\n\nAudacity: \($0.text)" } ?? ""))
     }
 
-    private func recordOrStop() async {
-        if studio.activeSession != nil {
-            guard await prompter.ask("Stop all cameras?", "Every connected camera finishes its last segment. What is not copied yet then goes to your drive.", action: "Stop all", cancel: "Keep recording", destructive: true) else { return }
-            guard let s = await studio.stop() else { return }
-            if s.active {
-                let missing = s.cameras.filter { $0.started && !$0.stopConfirmed }.map(\.name).joined(separator: ", ")
-                if await prompter.ask("Stop is not confirmed", "No confirmation from \(missing). Stop it on the phone, or bring it back into range and Studio stops it by itself.", action: "Close session anyway", cancel: "Keep waiting") { studio.forceClose() }
-            } else if case let bad = s.cameras.filter({ !$0.stopMessage.isEmpty }), !bad.isEmpty { await prompter.tell("Stopped, with problems", bad.map { "\($0.name): \($0.stopMessage)" }.joined(separator: "\n")) }
-            return
+    private func pause() async {
+        if studio.settings.askBeforePause {
+            guard await prompter.ask("Pause all cameras?", "Every camera finishes this set. The phones stay connected, and the next set goes into the same folder.", action: "Pause", cancel: "Keep recording") else { return }
         }
-        studio.settings.lastSessionName = name
+        await report(await studio.stop())
+    }
+
+    private func stop() async {
+        guard studio.activeSession != nil else {
+            guard let e = studio.paused else { return }
+            guard await prompter.ask("Finish \(e.name)?", "No more sets are added. Studio then completes the folder and tells you when you can pack up.", action: "Finish", cancel: "Not yet") else { return }
+            return studio.finishEvent()
+        }
+        guard await prompter.ask("Stop all cameras?", "Every connected camera finishes its last segment, and the evening is over. What is not copied yet then goes to your drive.", action: "Stop all", cancel: "Keep recording", destructive: true) else { return }
+        await report(await studio.stopAll())
+    }
+
+    private func report(_ s: SessionRecord?) async {
+        guard let s else { return }
+        if s.active {
+            let missing = s.cameras.filter { $0.started && !$0.stopConfirmed }.map(\.name).joined(separator: ", ")
+            if await prompter.ask("Stop is not confirmed", "No confirmation from \(missing). Stop it on the phone, or bring it back into range and Studio stops it by itself.", action: "Close session anyway", cancel: "Keep waiting") { studio.forceClose() }
+        } else if case let bad = s.cameras.filter({ !$0.stopMessage.isEmpty }), !bad.isEmpty { await prompter.tell("Stopped, with problems", bad.map { "\($0.name): \($0.stopMessage)" }.joined(separator: "\n")) }
+    }
+
+    private func record() async {
+        if studio.paused == nil { studio.settings.lastSessionName = name }
+        if studio.settings.armAutomatically { await studio.wake(studio.cameras) }
         let report = await studio.preflight(studio.cameras), good = report.filter { $0.1.data["ready"].bool == true }.map(\.0)
         guard !good.isEmpty else { return await prompter.tell("No camera can record", describe(report)) }
         if good.count < report.count {
             guard await prompter.ask("Record with \(good.count) of \(report.count) cameras?", describe(report.filter { r in !good.contains { $0 === r.0 } }), action: "Record anyway") else { return }
         }
-        let s = await studio.record(name, good), failed = s.cameras.filter { !$0.started }
+        let s = await studio.record(name, good, title: studio.paused == nil ? "" : setName), failed = s.cameras.filter { !$0.started }
+        if s.active { setName = "" }
         guard !failed.isEmpty else { return }
         let text = failed.map { "\($0.name): \($0.startMessage)" }.joined(separator: "\n")
         if !s.active { await prompter.tell("Nothing is recording", text) }

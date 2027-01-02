@@ -7,6 +7,7 @@ One page, no internet needed.
 | Problem | Do this |
 | --- | --- |
 | Camera is offline | Is DenCam open on the phone? Same Wi-Fi as the laptop? Switch the phone's Wi-Fi off and on. It returns within 15 seconds |
+| Camera is "not armed" | Press **Record all**, it turns the camera on. Does it stay that way with a picture: update DenCam on the phone. Up to 1.3.0 it could get stuck there until the app was opened again |
 | No camera connects | The router isolates devices (AP or client isolation, guest network): turn that off. Windows: set the network to Private. Mac: System Settings > Privacy & Security > Local Network > DenCam Studio on. VPN off on both |
 | Phone leaves the Wi-Fi because it has no internet | Android: tap "stay connected" or turn mobile data off. iPhone: turn off Wi-Fi Assist under Mobile Data |
 | Scanning does not work | Setup > Enter by hand. Address and code are in Studio's Add camera window. Compare the ID, then pair |
@@ -29,7 +30,12 @@ One page, no internet needed.
 | "Waits for ..., which has little storage" | Normal. That phone goes first; this one continues when it has caught up |
 | Seconds waiting on a phone keep growing | The Wi-Fi is too slow for it. Move it closer to the router or lower its format at the next start |
 | "Do not pack up yet" stays | It says which phone is missing. Open DenCam on it within reach of the Wi-Fi |
-| The DJ recording is not found | Settings > After a recording: choose the folder. The file must be saved and cover at least half of the session. Or import it in Sessions |
+| "Audacity is not open, or its remote control is off" | Use Audacity 3.7, not 4. Preferences > Modules > mod-script-pipe: Enabled, then close Audacity and open it again. The cameras record anyway |
+| "Audacity does not answer" | A window is open in Audacity: an update notice, a question, or the Mac's question about the microphone. Answer it. Studio tries again by itself |
+| Audacity hears nothing | Choose the recording device in Audacity. Mac: System Settings > Privacy & Security > Microphone > Audacity on |
+| The clean sound is missing for a set | Open Audacity with the same project; Studio fetches it. Or export it and use **Add sound recording** in Sessions. The phones' own sound is in every video |
+| The recording in the folder is not found | It must be saved, and the phones must have heard the same music. Or use **Add sound recording** in Sessions |
+| A finished file was not made | The reason is in Sessions. The separate files in `Original files` are complete. Free some space and it is made by itself, or press **Make the finished files again** |
 | Copying during a recording waits | The phone puts the recording first: it is hot, low on battery, or dropped a frame in the last minute. It continues by itself, at the latest after the stop |
 | OBS cannot be reached | OBS open? Tools > WebSocket Server Settings: server on, same port and password. The recording on the phones does not need OBS |
 | Shortcut does nothing | Turn it on in Settings. If another program uses the same keys, Studio says so there |

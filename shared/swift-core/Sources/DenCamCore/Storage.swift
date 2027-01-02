@@ -6,6 +6,14 @@ import Crypto
 #endif
 
 public enum Storage {
+    /// SHA-256 over data that arrives in parts.
+    public struct Hasher {
+        private var h = SHA256()
+        public init() {}
+        public mutating func update(_ d: Data) { h.update(data: d) }
+        public func hex() -> String { h.finalize().hex }
+    }
+
     public static func hash(_ url: URL) throws -> String {
         let f = try FileHandle(forReadingFrom: url)
         defer { try? f.close() }

@@ -53,12 +53,22 @@ function WaitFor([scriptblock]$test, [string]$what, [int]$seconds = 40) {
     Write-Host "ok: $what"
 }
 
-$sim = $null
+function Shows([string]$part, [int]$seconds = 30) {
+    WaitFor { $A::FromHandle($studio.MainWindowHandle).FindAll("Descendants", (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | Where-Object { try { $_.Current.Name -like "*$part*" } catch { $false } } } "shown: $part" $seconds
+}
+function Choose([string]$id, [string]$item) {
+    $box = Find "AutomationIdProperty" $id
+    $box.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Press (Find "NameProperty" $item)
+}
+
+$sim = $null; $audacity = $null
 try {
     Find "AutomationIdProperty" "AddCamera" 60 | Out-Null
     Shot "1-first-run"
     $info = New-Object Diagnostics.ProcessStartInfo($Python, "-u tools/dencam_ref/simulator.py --stdin --segment 4 --clip-bytes 20000000 --data `"$work\phones`"")
-    $info.RedirectStandardInput = $true; $info.UseShellExecute = $false
+    $info.WorkingDirectory = $PWD.Path; $info.RedirectStandardInput = $true; $info.UseShellExecute = $false
     $sim = [Diagnostics.Process]::Start($info)
     foreach ($i in 1..4) {
         Press (Find "AutomationIdProperty" "AddCamera")
@@ -75,6 +85,18 @@ try {
     }
     Start-Sleep 2
     Shot "3-ready"
+    # Audacity, as tools/dencam_ref/fake_audacity.py plays it
+    & $Python -c "import math,struct,sys,wave; w=wave.open(sys.argv[1],'wb'); w.setparams((2,2,44100,0,'NONE','')); w.writeframes(b''.join(struct.pack('<hh',v,v) for v in (int(9000*math.sin(i/16)) for i in range(44100*20)))*60)" "$work\room.wav"
+    $audacity = Start-Process $Python -ArgumentList "-u tools/dencam_ref/fake_audacity.py --room `"$work\room.wav`"" -PassThru -WindowStyle Hidden
+    Press (Find "AutomationIdProperty" "NavSettings")
+    Choose "SoundSource" "Audacity 3, run by Studio"
+    Press (Find "AutomationIdProperty" "TestAudacity")
+    Find "NameProperty" "Audacity is ready" | Out-Null
+    Shot "3c-audacity"
+    Press (Find "AutomationIdProperty" "CloseButton")
+    (Find "AutomationIdProperty" "NamePattern").GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
+    Shot "3d-files"
+    Press (Find "AutomationIdProperty" "NavCameras")
     # Lens, light and exposure, while nothing records
     SelectFirst
     Press (Find "AutomationIdProperty" ("Zoom0.5" + [char]0xD7))
@@ -130,26 +152,44 @@ try {
     }
     Find "AutomationIdProperty" "RecordAll" | Out-Null
     Write-Host "ok: views opened and closed $Rounds times while recording"
+    Shows "Audacity records"
+    Press (Find "AutomationIdProperty" "PauseAll")
+    Shot "4d-confirm-pause"
+    Press (Find "AutomationIdProperty" "PrimaryButton")
+    Shows "Break after Set 1" 40
+    Shows "Everything so far is safe" 120
+    Shot "4e-break"
+    (Find "AutomationIdProperty" "SetName").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("Encore")
+    Press (Find "AutomationIdProperty" "RecordAll")
+    Shows "Set 2 Encore"
+    Shows "4 of 4 cameras recording"
+    Start-Sleep 7
+    Shot "4f-second-set"
     Press (Find "AutomationIdProperty" "RecordAll")
     Press (Find "AutomationIdProperty" "PrimaryButton") # the dialog, not the button of the same name behind it
     Press (Find "AutomationIdProperty" "NavTransfers")
     Shot "5-transfers"
-    WaitFor { $f = Get-ChildItem $ssd -Recurse -Filter "*.mp4"; $n = $f.Count; $script:same = if ($n -eq $script:last) { $script:same + 1 } else { 0 }; $script:last = $n
-        $n -ge 8 -and $script:same -ge 10 -and -not (Get-ChildItem $ssd -Recurse -Filter "*.part") } "all clips copied and published" 120
+    Shows "clips copied and verified" 120
     Shot "6-verified"
-    WaitFor { Get-ChildItem $ssd -Recurse -Filter "resolve-timeline.fcpxml" } "editor files written without a click"
+    WaitFor { $script:event = (Get-ChildItem "$ssd\DenCam" -Directory | Where-Object { Get-ChildItem $_.FullName -File -Filter "Set 1*" }).FullName; $script:event } "first finished file" 60
+    $want = @(foreach ($s in "Set 1", "Set 2 Encore") { foreach ($i in 1..4) { "$s - Sim $i.mp4" }; "$s - Audio.wav" })
+    WaitFor { -not ($want | Where-Object { -not (Test-Path (Join-Path $event $_)) }) } "ten finished files in one folder" 90
+    if (Get-ChildItem $ssd -Recurse -Filter "*.part" -Force) { throw "Unfinished files are left" }
+    WaitFor { Get-ChildItem $event -Recurse -Filter "*.fcpxml" } "editor files written without a click"
     Press (Find "AutomationIdProperty" "NavCameras")
+    Shows "You can pack up" 40
     Find "AutomationIdProperty" "PackUp" | Out-Null
     Start-Sleep 1
     Shot "6a-pack-up"
-    Press (Find "AutomationIdProperty" "NavSessions"); Shot "7-sessions"
+    Press (Find "AutomationIdProperty" "NavSessions")
+    Shows "Set 2 Encore - Audio.wav"
+    Shot "7-sessions"
     Press (Find "AutomationIdProperty" "ExportForEditing")
     Find "AutomationIdProperty" "PrimaryButton" 20 | Out-Null
     Shot "7a-export"
     Press (Find "AutomationIdProperty" "CloseButton")
-    WaitFor { @(Get-ChildItem $ssd -Recurse -Filter "resolve-timeline.fcpxml").Count -eq 2 } "editor files written on request, next to the first ones"
     Press (Find "AutomationIdProperty" "NavSettings"); Shot "8-settings"
-    foreach ($n in "FinishAutomatically", "ObsEnabled", "CheckNow") {
+    foreach ($n in "ArmAutomatically", "SoundSource", "FinishAutomatically", "ObsEnabled", "CheckNow") {
         $e = Find "AutomationIdProperty" $n
         $e.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView()
         Shot "8-$n"
@@ -168,5 +208,6 @@ catch {
 }
 finally {
     if ($sim -and -not $sim.HasExited) { $sim.Kill() }
+    if ($audacity -and -not $audacity.HasExited) { $audacity.Kill() }
     if (-not $studio.HasExited) { $studio.Kill() }
 }

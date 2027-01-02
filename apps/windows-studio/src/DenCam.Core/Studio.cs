@@ -55,8 +55,20 @@ public sealed class StudioSettings
     /// <summary>0 follows the bitrate of each phone.</summary>
     public int CopyLimitMBps { get; set; }
     public bool FinishAutomatically { get; set; } = true;
-    /// <summary>Where the DJ software saves its recordings; empty when none was chosen.</summary>
+    /// <summary>Where recordings of the clean sound are saved by another program; empty when none was chosen.</summary>
     public string DjFolder { get; set; } = "";
+    /// <summary>Where the clean sound comes from: off, audacity (Studio runs Audacity 3) or folder (any program that saves recordings there).</summary>
+    public string SoundSource { get; set; } = "";
+    public bool SoundThroughBreaks { get; set; }
+    public bool JoinFiles { get; set; } = true;
+    public bool KeepPieces { get; set; } = true;
+    public bool EditFiles { get; set; } = true;
+    public string NamePattern { get; set; } = FileNames.Standard;
+    public string SetWord { get; set; } = "Set";
+    public bool AskBeforePause { get; set; } = true;
+    public bool ArmAutomatically { get; set; } = true;
+    /// <summary>0 lets the window decide.</summary>
+    public int TileColumns { get; set; }
     /// <summary>auto, smooth or saver; how good the preview pictures are.</summary>
     public string PreviewQuality { get; set; } = "auto";
     public int Revision { get; set; }
@@ -99,7 +111,8 @@ public sealed partial class Studio : IAsyncDisposable
     public StudioSettings Settings { get; }
     public int Port { get; private set; }
     public bool TransfersPaused { get; private set; }
-    public static long Now => Environment.TickCount64;
+    /// <summary>Milliseconds on a clock that never jumps. The tick count of Windows moves in steps of 16 ms, which is too coarse to start cameras together.</summary>
+    public static long Now => System.Diagnostics.Stopwatch.GetTimestamp() / (System.Diagnostics.Stopwatch.Frequency / 1000);
 
     public Studio(string dataDirectory, ISecretProtector protector)
     {
@@ -113,12 +126,14 @@ public sealed partial class Studio : IAsyncDisposable
             (Settings.Revision, Settings.CopyWhileRecording, Settings.CopyLimitMBps) = (2, true, 0);
             if (Settings.ParallelTransfers == 2) Settings.ParallelTransfers = 4;
         }
+        if (Settings.SoundSource == "") Settings.SoundSource = Settings.DjFolder == "" ? "off" : "folder"; // it was looked for before there was a choice
         Identity = StudioIdentity.Load(P("identity.bin"), protector);
         Pairing = new(P("cameras.json"));
         Sessions = new(P("sessions"));
         Destination = new(P("destination.json"));
         memory = Files.ReadJson<Dictionary<string, TransferMemo>>(P("transfers.json")) ?? [];
         foreach (var c in Pairing.All) cameras[c.DeviceId] = new(c);
+        LoadEvents();
         foreach (var s in Sessions.All) foreach (var c in s.Cameras) Reconcile(s, c.DeviceId, c.Manifest);
     }
 
@@ -127,6 +142,10 @@ public sealed partial class Studio : IAsyncDisposable
     public IReadOnlyList<Camera> Cameras { get { lock (gate) return [.. cameras.Values.OrderBy(c => c.Paired.PairedAt)]; } }
     public Camera? Find(string id) { lock (gate) return cameras.GetValueOrDefault(id); }
     public IReadOnlyList<Transfer> Transfers { get { lock (gate) return [.. transfers.Values]; } }
+    /// <summary>Cameras that should be recording, each in its latest recording.</summary>
+    public IReadOnlyList<SessionCamera> Expected => [.. Sessions.AllActive.Reverse().SelectMany(s => s.Cameras).Where(c => c.Started).DistinctBy(c => c.DeviceId)];
+    /// <summary>The laptop must not fall asleep now. That includes a break, when the phones stay connected.</summary>
+    public bool Awake => Working || Paused != null;
     public bool Working => Sessions.Active != null || Finishing || Transfers.Any(t => t.State == TransferState.Active);
 
     /// <summary>Kept in memory for the Diagnostics page and in studio.log, so the reason for a crash survives it.</summary>
@@ -163,6 +182,7 @@ public sealed partial class Studio : IAsyncDisposable
         }
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = AcceptLoop();
+        ResumeSound();
         _ = TickLoop();
         _ = FinishLoop();
     }
@@ -172,6 +192,7 @@ public sealed partial class Studio : IAsyncDisposable
         await stopping.CancelAsync();
         listener?.Stop();
         foreach (var c in Cameras) c.Control?.Dispose();
+        Audacity.Dispose();
     }
 
     async Task AcceptLoop()
@@ -353,65 +374,143 @@ public sealed partial class Studio : IAsyncDisposable
     public Task<(Camera Camera, Outcome Outcome)[]> PreflightAsync(IEnumerable<Camera> group) =>
         Task.WhenAll(group.Select(async c => (c, await CommandAsync(c, "PREPARE", new() { ["plannedMinutes"] = Settings.PlannedMinutes }))));
 
-    /// <summary>Starts every given camera at one common moment and reports each real outcome. Never claims success for the group.</summary>
-    public async Task<SessionRecord> RecordAsync(string name, IReadOnlyList<Camera> group)
+    /// <summary>Starts every given camera at one common moment and reports each real outcome. Never claims success for the group.
+    /// Without a running set this begins the next one, in the open evening or in a new one. During a set the camera joins it.</summary>
+    public async Task<SessionRecord> RecordAsync(string name, IReadOnlyList<Camera> group, string title = "")
     {
-        name = string.IsNullOrWhiteSpace(name) ? "Session" : name.Trim();
-        SessionRecord s;
+        SessionRecord main;
+        var begun = false;
+        List<Camera> again = [];
         lock (gate)
         {
-            if (Sessions.Active is { } running) s = running;
+            if (Sessions.Active is { } running)
+            {
+                main = running;
+                // The phone closed the recording it stopped. Going on in the same set needs a new one, which shares everything else.
+                again = [.. group.Where(c => !c.Busy && Sessions.AllActive.Any(s => s.Cameras.Any(x => x.DeviceId == c.Id && x.Started)))];
+            }
             else
             {
-                var id = Guid.NewGuid().ToString();
-                var now = DateTimeOffset.UtcNow;
-                s = new() { Id = id, Name = name, Started = now, Active = true, Folder = SessionLibrary.FolderName(name, now, id), PlannedMinutes = Settings.PlannedMinutes };
+                var extra = FileNames.Clean(title, "");
+                (main, begun) = (Open(OpenEvent ?? BeginEvent(name.Trim()), extra == "" ? null : extra, null), true);
             }
+        }
+        if (begun) SoundStart(main);
+        var fresh = group.Except(again).ToList();
+        if (fresh.Count > 0 || begun) await StartAsync(main, fresh);
+        if (again.Count == 0) return main;
+        SessionRecord second;
+        lock (gate)
+        {
+            foreach (var s in Sessions.AllActive)
+            {
+                foreach (var x in s.Cameras.Where(x => again.Any(c => c.Id == x.DeviceId))) (x.StopRequested, x.StopConfirmed) = (true, true);
+                Sessions.Save(s);
+            }
+            second = Open(FindEvent(main.Event) ?? BeginEvent(main.Name), main.Title, main);
+        }
+        await StartAsync(second, again);
+        CloseIfDone(main);
+        return fresh.Count == 0 ? second : main;
+    }
+
+    SessionRecord Open(EventRecord e, string? title, SessionRecord? main)
+    {
+        var n = main == null ? NextSet(e) : main.Set ?? 1;
+        var taken = Sessions.All.Select(x => x.Folder.ToLowerInvariant()).ToHashSet();
+        var s = new SessionRecord
+        {
+            Id = Guid.NewGuid().ToString(), Name = e.Name, Started = DateTimeOffset.UtcNow, Active = true, PlannedMinutes = Settings.PlannedMinutes,
+            Event = e.Id, Set = n, Title = title, StartClock = main == null ? null : SetClock(main),
+            Folder = FileNames.Free($"{e.Folder}/Original files/{FileNames.Clean(Title(n, title))}", "", f => taken.Contains(f.ToLowerInvariant())),
+        };
+        Sessions.Save(s);
+        return s;
+    }
+
+    /// <summary>The common start of a set on Studio's clock. Unknown after the computer restarted, unless a phone that still records knows it.</summary>
+    double? SetClock(SessionRecord s)
+    {
+        if (s.StartClock is { } c && Math.Abs((Now - c) / 1000 - (DateTimeOffset.UtcNow - (GroupOf(s)?.First ?? s).Started).TotalSeconds) < 60) return c;
+        return CommonStart(s);
+    }
+
+    async Task StartAsync(SessionRecord s, IReadOnlyList<Camera> group)
+    {
+        double? common;
+        long start;
+        lock (gate)
+        {
             foreach (var c in group.Where(c => s.Cameras.All(x => x.DeviceId != c.Id)))
-                s.Cameras.Add(new() { DeviceId = c.Id, Name = c.Name, Model = c.Paired.Model, Folder = $"{s.Cameras.Count + 1:00}-{Protocol.Sanitise(c.Name)}" });
+                s.Cameras = [.. s.Cameras, new() { DeviceId = c.Id, Name = c.Name, Model = c.Paired.Model, Folder = $"{s.Cameras.Count + 1:00}-{Protocol.Sanitise(c.Name)}" }];
+            var slowest = group.Select(c => c.Clock?.Uncertainty ?? 0).DefaultIfEmpty().Max();
+            start = Now + 1500 + (long)Math.Min(1500, slowest * 4);
+            var known = s.StartClock != null || s.Cameras.Any(c => c.Started) || GroupOf(s)?.Sessions.Count > 1;
+            common = known ? SetClock(s) : start;
+            s.StartClock ??= common;
             Sessions.Save(s);
         }
-        var slowest = group.Select(c => c.Clock?.Uncertainty ?? 0).DefaultIfEmpty().Max();
-        var start = Now + 1500 + (long)Math.Min(1500, slowest * 4);
+        var title = s.Set > 1 || s.Title != null ? $"{s.Name}, {Title(s.Set ?? 1, s.Title)}" : s.Name;
         await Task.WhenAll(group.Select(async c =>
         {
             var clock = c.Clock;
             var at = clock is { } k ? (long)(start + k.Offset) : (long?)null;
-            var o = await CommandAsync(c, "START_AT", new() { ["sessionName"] = s.Name, ["startAtMonoMs"] = at }, s.Id, 15_000, at + 5000);
+            var o = await CommandAsync(c, "START_AT", new() { ["sessionName"] = title, ["startAtMonoMs"] = at }, s.Id, 15_000, at + 5000);
             var entry = s.Cameras.First(x => x.DeviceId == c.Id);
+            double? late = null;
             lock (gate)
             {
                 entry.Started = o.Ok || entry.Started;
                 entry.StartMessage = o.Ok ? "" : o.Message ?? o.Code ?? "Did not start";
+                if (o.Ok) (entry.StopRequested, entry.StopConfirmed) = (false, false);
                 if (o.Ok && o.Data.Int("firstSampleMonoMs") is { } first && clock is { } k2)
-                    (entry.StartOffsetMs, entry.ClockUncertaintyMs) = (Math.Round(first - k2.Offset - start, 1), Math.Round(k2.Uncertainty, 1));
+                {
+                    late = Math.Round(first - k2.Offset - start, 1);
+                    (entry.StartOffsetMs, entry.ClockUncertaintyMs) = (common is { } zero ? Math.Round(first - k2.Offset - zero, 1) : null, Math.Round(k2.Uncertainty, 1));
+                }
                 Sessions.Save(s);
             }
-            Log($"Start {c.Name}: {(o.Ok ? $"recording, {entry.StartOffsetMs} ms from target" : o.Code + " " + o.Message)}");
+            Log($"Start {c.Name}: {(o.Ok ? $"recording, {late} ms from target" : o.Code + " " + o.Message)}");
         }));
-        lock (gate)
-        {
-            // No camera confirmed and none might still be running: there is no session to keep open.
-            if (s.Cameras.All(c => !c.Started) && !s.Cameras.Any(c => Find(c.DeviceId) is { } cam && (cam.SessionId == s.Id && cam.Busy || cam.Link(Now) == LinkState.Offline)))
-            { s.Active = false; s.Stopped = DateTimeOffset.UtcNow; Sessions.Save(s); }
-        }
-        return s;
+        // No camera confirmed and none might still be running: there is no session to keep open.
+        bool over;
+        lock (gate) over = s.Active && s.Cameras.All(c => !c.Started) && !s.Cameras.Any(c => Find(c.DeviceId) is { } cam && (cam.SessionId == s.Id && cam.Busy || cam.Link(Now) == LinkState.Offline));
+        if (over) End(s);
     }
 
-    /// <summary>Stops the given cameras of the active session. An unreachable camera stays listed as unconfirmed and is stopped when it returns.</summary>
-    public async Task<SessionRecord?> StopAsync(IReadOnlyList<Camera>? only = null)
+    /// <summary>The only way a recording ends in the records. When it was the last of its set, the clean sound ends too.</summary>
+    void End(SessionRecord s)
     {
-        if (Sessions.Active is not { } s) return null;
-        SessionCamera[] targets;
+        lock (gate) { if (!s.Active) return; (s.Active, s.Stopped) = (false, DateTimeOffset.UtcNow); Sessions.Save(s); }
+        if (Sessions.Active == null) SoundEnd(s);
+    }
+
+    /// <summary>What every camera said when it was told to stop, and whether something still records.</summary>
+    public sealed record StopReport(bool Active, IReadOnlyList<SessionCamera> Cameras);
+
+    /// <summary>Stops the given cameras, or all. An unreachable camera stays listed as unconfirmed and is stopped when it returns.
+    /// The evening stays open, so this is also how a break begins.</summary>
+    public async Task<StopReport?> StopAsync(IReadOnlyList<Camera>? only = null)
+    {
+        var running = Sessions.AllActive;
+        if (running.Count == 0) return null;
+        List<(SessionRecord Session, SessionCamera Camera)> work = [];
         lock (gate)
-        {
-            targets = [.. s.Cameras.Where(c => (c.Started || Find(c.DeviceId)?.SessionId == s.Id) && !c.StopConfirmed && (only == null || only.Any(o => o.Id == c.DeviceId)))];
-            foreach (var t in targets) t.StopRequested = true;
-            Sessions.Save(s);
-        }
-        await Task.WhenAll(targets.Select(t => StopOne(s, t)));
-        CloseIfDone(s);
-        return s;
+            foreach (var s in running)
+            {
+                foreach (var t in s.Cameras.Where(c => (c.Started || Find(c.DeviceId)?.SessionId == s.Id) && !c.StopConfirmed && (only == null || only.Any(o => o.Id == c.DeviceId)))) { t.StopRequested = true; work.Add((s, t)); }
+                Sessions.Save(s);
+            }
+        await Task.WhenAll(work.Select(w => StopOne(w.Session, w.Camera)));
+        foreach (var s in running) CloseIfDone(s);
+        return new(running.Any(s => s.Active), [.. running.SelectMany(s => s.Cameras)]);
+    }
+
+    /// <summary>Stops everything and ends the evening.</summary>
+    public async Task<StopReport?> StopAllAsync()
+    {
+        if (FindEvent(Sessions.Active?.Event) is { } e) Update(e, x => x.Closed = DateTimeOffset.Now);
+        return await StopAsync();
     }
 
     async Task StopOne(SessionRecord s, SessionCamera t)
@@ -433,20 +532,14 @@ public sealed partial class Studio : IAsyncDisposable
         lock (gate)
         {
             if (!s.Active || s.Cameras.Any(c => c.Started && !c.StopConfirmed)) return;
-            s.Active = false;
-            s.Stopped = DateTimeOffset.UtcNow;
-            Sessions.Save(s);
             foreach (var t in transfers.Values.Where(t => t.State == TransferState.Waiting)) t.NotBefore = 0; // what gave way to the recorder can go now
         }
+        End(s);
         WriteSessionFile(s);
     }
 
     /// <summary>Lets the operator close a session whose missing camera will not return.</summary>
-    public void ForceClose()
-    {
-        if (Sessions.Active is not { } s) return;
-        lock (gate) { s.Active = false; s.Stopped = DateTimeOffset.UtcNow; Sessions.Save(s); }
-    }
+    public void ForceClose() { foreach (var s in Sessions.AllActive) End(s); }
 
     public async Task UnpairAsync(Camera c)
     {
@@ -493,9 +586,9 @@ public sealed partial class Studio : IAsyncDisposable
                 Folder = SessionLibrary.FolderName(m.Str("sessionName") ?? "", DateTimeOffset.FromUnixTimeMilliseconds(Math.Clamp(m.Int("startedUtcMs") ?? 0, 0, 4102444800000)), sid),
             };
             var entry = s.Cameras.FirstOrDefault(x => x.DeviceId == c.Id);
-            if (entry == null) s.Cameras.Add(entry = new() { DeviceId = c.Id, Name = c.Name, Model = c.Paired.Model, Started = true, Folder = $"{s.Cameras.Count + 1:00}-{Protocol.Sanitise(c.Name)}" });
+            if (entry == null) s.Cameras = [.. s.Cameras, entry = new() { DeviceId = c.Id, Name = c.Name, Model = c.Paired.Model, Started = true, Folder = $"{s.Cameras.Count + 1:00}-{Protocol.Sanitise(c.Name)}" }];
             entry.Manifest = SessionCamera.Merged(entry.Manifest, m);
-            if (s.Active && entry.StopRequested && m.Str("state") is "COMPLETE" or "INTERRUPTED") entry.StopConfirmed = true;
+            if (s.Active && entry.StopRequested && m.Str("state") is ("COMPLETE" or "INTERRUPTED")) entry.StopConfirmed = true;
             Sessions.Save(s);
         }
         Reconcile(s, c.Id, m);
@@ -677,6 +770,8 @@ public sealed partial class Studio : IAsyncDisposable
                 await Verified(final);
                 return;
             }
+            // The separate file was removed after it went into a finished one, and only the phone's receipt was lost.
+            if (t.Path is { } whole && whole != final && Joined(t) && File.Exists(whole)) { await Verified(whole, false); return; }
             using var part = new PartialFile(final, t.Clip);
             t.Received = part.Offset;
             await c.SendAsync(new() { ["type"] = "UPLOAD_STATUS", ["clipId"] = id, ["offset"] = part.Offset });
@@ -704,13 +799,13 @@ public sealed partial class Studio : IAsyncDisposable
             Retry(t, Destination.Check().Status == DestinationStatus.Ready ? "The connection dropped; it will resume" : "The drive was disconnected", Now);
         }
 
-        async Task Verified(string path)
+        async Task Verified(string path, bool separate = true)
         {
             t.Path = path;
             t.Received = t.Clip.Bytes;
             t.VerifiedAt = Now;
             Set(t, TransferState.Verified);
-            Files.WriteJson(Path.Combine(Path.GetDirectoryName(path)!, "camera-manifest.json"), entry.Manifest);
+            if (separate) Files.WriteJson(Path.Combine(Path.GetDirectoryName(path)!, "camera-manifest.json"), entry.Manifest);
             WriteSessionFile(session);
             Log($"Verified {entry.Folder}/{t.Clip.File}");
             await c.SendAsync(new() { ["type"] = "VERIFIED", ["clipId"] = id, ["sha256"] = t.Clip.Sha256 });
@@ -782,7 +877,7 @@ public sealed partial class Studio : IAsyncDisposable
     {
         while (!stopping.IsCancellationRequested)
         {
-            try { Schedule(Now); AdjustPreviews(Now); Alerts.Update(Conditions(Now), Now); }
+            try { Schedule(Now); AdjustPreviews(Now); WatchSound(Now); Alerts.Update(Conditions(Now), Now); }
             catch (Exception e) { Log($"Tick: {e.GetType().Name} {e.Message}"); }
             try { await Task.Delay(500, stopping.Token); } catch (OperationCanceledException) { return; }
         }
@@ -792,11 +887,12 @@ public sealed partial class Studio : IAsyncDisposable
     {
         List<(string, string, Severity, string)> list = [];
         var session = Sessions.Active;
+        var entries = Sessions.AllActive.SelectMany(s => s.Cameras).ToList();
         var remaining = session == null ? 0 : session.PlannedMinutes - (DateTimeOffset.UtcNow - session.Started).TotalMinutes;
         foreach (var c in Cameras)
         {
             void Add(string key, Severity s, string m) => list.Add(($"{c.Id}/{key}", c.Name, s, m));
-            var entry = session?.Cameras.FirstOrDefault(x => x.DeviceId == c.Id);
+            var entry = entries.LastOrDefault(x => x.DeviceId == c.Id);
             var expected = entry is { Started: true, StopRequested: false };
             var link = c.Link(now);
             var state = c.State;
@@ -865,6 +961,7 @@ public sealed partial class Studio : IAsyncDisposable
         if (pending.Any(t => t.State == TransferState.Failed)) list.Add(("transfer-failed", "Transfers", Severity.Warning, "Some clips could not be copied. They are still on the phones."));
         if (Transfers.Any(t => t.State == TransferState.Active && t.SlowSince > 0 && now - t.SlowSince > 30_000)) list.Add(("transfer-slow", "Transfers", Severity.Warning, "Copying is slow, under 8 Mb/s. Move the phones closer to the router, or copy at home."));
         if (HostConditions != null) list.AddRange(HostConditions());
+        list.AddRange(SoundConditions());
         return list;
     }
 

@@ -3,12 +3,12 @@ using DenCam.Core;
 
 namespace DenCam.Studio.Platform;
 
-public enum Shortcut { Record = 1, Stop = 2 }
+public enum Shortcut { Record = 1, Stop = 2, Pause = 3 }
 
 /// <summary>Registered with Windows only while the operator wants them. Windows refuses a combination another app already owns.</summary>
 static partial class Hotkeys
 {
-    public const string Help = "Ctrl+Alt+Shift+R starts all cameras, Ctrl+Alt+Shift+S asks to stop them, also while Rekordbox is in front.";
+    public const string Help = "Ctrl+Alt+Shift+R starts all cameras, P pauses them, S asks to stop them, each with Ctrl+Alt+Shift, also while another app is in front.";
     delegate nint SubclassProc(nint window, uint message, nint w, nint l, nuint id, nuint data);
     [LibraryImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool UnregisterHotKey(nint window, int id);
@@ -22,7 +22,7 @@ static partial class Hotkeys
         window = handle;
         hook = (h, m, w, l, _, _) =>
         {
-            if (m == 0x0312 && w is 1 or 2) { pressed((Shortcut)(int)w); return 0; }
+            if (m == 0x0312 && w is 1 or 2 or 3) { pressed((Shortcut)(int)w); return 0; }
             return DefSubclassProc(h, m, w, l);
         };
         SetWindowSubclass(window, hook, 1, 0);
@@ -33,9 +33,10 @@ static partial class Hotkeys
     {
         UnregisterHotKey(window, 1);
         UnregisterHotKey(window, 2);
+        UnregisterHotKey(window, 3);
         if (!on) return true;
         const uint keys = 0x0001 | 0x0002 | 0x0004 | 0x4000; // Alt, Ctrl, Shift, no repeat
-        if (RegisterHotKey(window, 1, keys, 'R') && RegisterHotKey(window, 2, keys, 'S')) return true;
+        if (RegisterHotKey(window, 1, keys, 'R') && RegisterHotKey(window, 2, keys, 'S') && RegisterHotKey(window, 3, keys, 'P')) return true;
         Set(false);
         return false;
     }

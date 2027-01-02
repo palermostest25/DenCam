@@ -133,6 +133,6 @@ Android refuses downgrades without uninstalling, which deletes recordings on the
 | macOS | Mac with Xcode 26 | `./scripts/build-macos.sh` → `build/macos/DenCam Studio.app`, `dist/*.dmg` |
 | iPhone | Mac with Xcode 26 | `./scripts/build-ios.sh` → unsigned; with `DEVELOPMENT_TEAM` → signed |
 | Windows | Windows 11, .NET 10 SDK | `dotnet publish apps/windows-studio/src/DenCam.Studio -c Release -r win-x64 -p:Platform=x64 -o publish/x64` |
-| Windows installer | also Inno Setup 6 | `iscc /DVersion=1.3.0 /DArch=x64 /DSource=%CD%\publish\x64 /O%CD%\dist apps\windows-studio\installer\DenCamStudio.iss` |
+| Windows installer | also Inno Setup 6 | `iscc /DVersion=1.4.0 /DArch=x64 /DSource=%CD%\publish\x64 /O%CD%\dist apps\windows-studio\installer\DenCamStudio.iss` |
 
 All start with `git clone https://github.com/palermostest25/DenCam && cd DenCam`. For a signed Android build see [Release process](release-process.md#android).

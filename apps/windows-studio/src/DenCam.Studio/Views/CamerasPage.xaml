@@ -9,6 +9,10 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="12">
+                    <TextBlock x:Name="EventName" FontSize="18" FontWeight="SemiBold" MaxWidth="240" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <TextBlock x:Name="SetTitle" FontSize="18" MaxWidth="200" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}" VerticalAlignment="Center" AutomationProperties.AutomationId="SetTitle" />
+                    <TextBlock x:Name="OnBreak" FontSize="16" MaxWidth="260" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Warn}" VerticalAlignment="Center" AutomationProperties.AutomationId="OnBreak" />
+                    <TextBox x:Name="SetName" Width="220" MaxLength="60" VerticalAlignment="Center" AutomationProperties.Name="Name of the next set" AutomationProperties.AutomationId="SetName" />
                     <TextBox x:Name="SessionName" PlaceholderText="Session name" Width="280" MaxLength="80" VerticalAlignment="Center" AutomationProperties.AutomationId="SessionName" />
                     <TextBlock x:Name="Elapsed" FontSize="28" FontFamily="Consolas" FontWeight="Bold" Foreground="{StaticResource Rec}" VerticalAlignment="Center" />
                     <TextBlock x:Name="Readiness" FontSize="16" VerticalAlignment="Center" />
@@ -16,14 +20,24 @@
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                     <Button x:Name="AddButton" Content="Add camera" Click="Add" AutomationProperties.AutomationId="AddCamera" />
                     <Button x:Name="CheckButton" Content="Check cameras" Click="Check" AutomationProperties.AutomationId="CheckCameras" />
+                    <Button x:Name="FinishButton" Content="Finish" Click="Stop" AutomationProperties.AutomationId="FinishEvent" />
+                    <Button x:Name="PauseButton" Content="Pause" MinWidth="80" Click="Pause" ToolTipService.ToolTip="Ends this set on every phone. The next one goes into the same folder." AutomationProperties.AutomationId="PauseAll" />
                     <Button x:Name="RecordButton" Style="{StaticResource RecButton}" Content="Record all" Click="RecordOrStop" AutomationProperties.AutomationId="RecordAll">
                         <Button.KeyboardAccelerators><KeyboardAccelerator Modifiers="Control" Key="R" /></Button.KeyboardAccelerators>
                     </Button>
                 </StackPanel>
-                <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="24">
-                    <HyperlinkButton x:Name="DestinationButton" Padding="0" Click="ChooseDestination" />
-                    <TextBlock x:Name="NetworkText" Style="{StaticResource Quiet}" VerticalAlignment="Center" />
-                </StackPanel>
+                <Grid Grid.Row="1" ColumnSpacing="20" HorizontalAlignment="Left">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <HyperlinkButton x:Name="DestinationButton" Padding="0" Click="ChooseDestination" AutomationProperties.AutomationId="Destination">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DestinationPath" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="DestinationFree" Grid.Column="1" />
+                        </Grid>
+                    </HyperlinkButton>
+                    <TextBlock x:Name="SoundLine" Grid.Column="1" MaxWidth="300" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.AutomationId="SoundStatus" />
+                    <TextBlock x:Name="NetworkText" Grid.Column="2" Style="{StaticResource Quiet}" VerticalAlignment="Center" />
+                </Grid>
                 <StackPanel x:Name="Tools" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                     <DropDownButton x:Name="SetupsButton" Content="Setups" ToolTipService.ToolTip="Lens, zoom and format of every camera, saved for next time" AutomationProperties.AutomationId="Setups"><DropDownButton.Flyout><MenuFlyout x:Name="SetupsMenu" Opening="FillSetups" /></DropDownButton.Flyout></DropDownButton>
                     <Button x:Name="CueButton" Content="Sync cue" Click="Cue" AutomationProperties.AutomationId="SyncCue" />

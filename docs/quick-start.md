@@ -14,7 +14,20 @@ Allow an evening for this the first time. After that, a gig setup is: router on,
 2. On macOS allow notifications and, if asked, access to the local network. On Windows set this Wi-Fi to **Private**.
 3. Click "Choose where to save footage" and pick your external SSD. DenCam creates its own `DenCam` folder there. APFS or exFAT is best.
 
-4. In **Settings > After a recording** choose the folder in which Rekordbox saves its recordings. You find it in the preferences of Rekordbox.
+### Clean sound
+
+The phones always record their own sound. For the real one, choose in **Settings > Clean sound**:
+
+**Audacity 3, run by Studio** (nothing to do during the night):
+
+1. Install [Audacity 3.7](https://github.com/audacity/audacity/releases/tag/Audacity-3.7.9). Audacity 4 cannot be controlled by other programs. Both can be installed next to each other.
+2. Open it, close the notice it shows at the first start, and choose your mixer or sound card as recording device.
+3. In **Preferences > Modules** set **mod-script-pipe** to **Enabled**. Close Audacity and open it again.
+4. In Studio press **Test Audacity** while music plays. A Mac asks once whether Audacity may use the microphone: allow it and press the button again.
+
+From now on leave Audacity open and let Studio press Record. Do not start it by hand.
+
+**A folder with recordings** (Audacity 4, Rekordbox, a recorder): record the evening as you like, save or export it into this folder, also days later. Studio finds each set in it by ear.
 
 ## 3. Android phones
 
@@ -34,7 +47,7 @@ Read the battery warning in the [headless guide](headless-phone.md) first. Then 
 
 ```sh
 cd tools/headless-pixel
-./headless.sh install DenCam-1.3.0-android.apk
+./headless.sh install DenCam-1.4.0-android.apk
 ./headless.sh open     # unlock in the mirror window, allow permissions, finish setup
 ./headless.sh pair     # paste the link from Studio > Add camera > Copy link
 ```
@@ -49,7 +62,8 @@ Click its picture in Studio and turn on **Send footage straight to this Mac**. T
 2. In Studio press **Check cameras** and fix what it lists.
 3. Press **Record all** and wait until every tile shows a red REC. Record two minutes with music playing.
 4. During the recording, turn the router off for one minute. The tiles go offline. Turn it on again: they return and show that recording never stopped.
-5. Press **Stop all**. Watch **Transfers** until every clip is verified, then play the files from the SSD.
+5. Press **Pause**, wait a moment, and press **Record set 2**. Then press **Stop all**, which ends the evening.
+6. Wait for **You can pack up** and press **Show files**. One folder holds `Set 1 - Decks.mp4`, `Set 1 - Audio.wav`, `Set 2 - Decks.mp4` and so on. Import them all; the files of a set begin at the same moment.
 
 If this works, continue with the [physical test plan](physical-device-test-plan.md). It includes a two-hour run, which no phone has passed yet.
 

@@ -175,5 +175,13 @@ public class UnitTests
         for (var i = 0; i < noise.Length; i++) noise[i] = (float)r.NextDouble() - 0.5f;
         var none = AudioAlign.Find(AudioAlign.Envelope(master, rate), AudioAlign.Envelope(noise, rate))!;
         Assert.True(none.Confidence < AudioAlign.MinimumConfidence, $"noise confidence {none.Confidence}");
+        // A steady tone in several files: where the files meet is not a sound to compare.
+        float[] Hum(int first)
+        {
+            var b = new AudioAlign.Builder(rate);
+            for (var i = 0; i < rate * 12; i++) { if (i > 0 && i % (rate * 4) < 40) { if (i % (rate * 4) == 0) b.Seam(); b.Add(0); } else b.Add((float)Math.Sin((i + first) * 0.345)); }
+            return b.Finish();
+        }
+        Assert.True(AudioAlign.Find(Hum(0), Hum(7), 0, 0.15)!.Confidence < AudioAlign.MinimumConfidence);
     }
 }

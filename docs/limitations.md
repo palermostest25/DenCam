@@ -7,7 +7,8 @@
 - The Android test ran Camera2 and the codec path in an emulator with a generated picture at 720p30 H.264. HEVC, HDR, Log and 4K were only compiled or checked with generated frames. The longest run was 30 minutes in that emulator.
 - Copying during a recording was tested with simulators only. Real phones share heat, storage and radio between both jobs. It is on by default; turn it off in Settings if a phone gets hot or drops frames.
 - Sending straight to Studio was tested with simulators, an Android emulator and generated frames, not on a phone that is really short of space.
-- Cutting the DJ recording was tested with generated sound, and finding it in the Rekordbox folder by file times, not with Rekordbox itself.
+- Audacity 3.7.9 was controlled for real on Windows and macOS, with a virtual sound card: recording, stopping and fetching. Nobody has run it for a whole evening. Lining up by ear was tested with generated music and files from simulated phones, not with a real room.
+- Joining was tested with files from the iPhone recorder (on a Mac, generated pictures), the Android emulator and FFmpeg, not with files from a real phone.
 - DaVinci Resolve, Final Cut Pro and Premiere Pro were not available to import the exported timelines. The files were checked against Apple's FCPXML definition and with OpenTimelineIO.
 - OBS was tested with OBS Studio 32 on Linux: login, recording, scenes and the picture. OBS on Mac and Windows uses the same connection.
 - Signing with Feather was checked with its signing engine and a self-made certificate, not on an iPhone.
@@ -20,6 +21,9 @@
 - **Android:** after a restart you must unlock and open DenCam. Recording continues with the screen dimmed, and through a short app switch thanks to a foreground service, but some manufacturers may still stop it.
 - **Sync** is software sync. Cameras start within some tens of milliseconds of each other and each phone's clock drifts slightly. It is not genlock and not frame accurate. Align with the DJ audio; check long sets at the end too.
 - The **sync cue** is a white flash and a beep on the laptop and phones. It helps to line up angles by eye. The flash time is when the screen was told to turn white; the panel follows a few milliseconds later.
+- **Clean sound:** lining up by ear needs the phones to hear the music. If they do not, the sound is placed by the clock, and Studio says so. Studio starts Audacity at about the same time as the cameras; what matters is the comparison afterwards, not the start.
+- **Audacity 4** has no remote control, so Studio cannot run it. Use the folder with it.
+- **Finished files** take the space of the footage once more, unless you turn off **Keep the original parts too**. At the joins the phone's own sound can have a tiny gap of a few hundredths of a second; the clean sound has none.
 - Crowded 5 GHz bands, isolation and captive portals are outside DenCam's control. Bring your own router.
 - The file being written when a phone loses power is lost, up to one minute, or 15 seconds with the shortest file length. It is marked, not hidden.
 - An operator can stop only cameras that are connected. Others are shown as unconfirmed.

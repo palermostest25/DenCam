@@ -36,6 +36,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
@@ -95,6 +97,7 @@ class CameraController(private val app: Context) : StudioClient.Events {
     private var error: Issue? = null
     private var recorder: SegmentRecorder? = null
     private var recorderIsOpen = false
+    private val opening = Mutex()
     private var session: Session? = null
     private var interruption: Issue? = null
     private var started: CompletableDeferred<Long>? = null
@@ -219,9 +222,11 @@ class CameraController(private val app: Context) : StudioClient.Events {
 
     private suspend fun doArm(): Boolean {
         if (!granted(Manifest.permission.CAMERA)) { error = Issue("PERMISSION_CAMERA", "critical", "Camera permission is off"); publish(); return false }
-        if (armed) { if (recorder == null) openPipeline(); evaluate(force = true); return true }
+        if (armed) { opening.withLock {}; if (recorder == null) openPipeline(); evaluate(force = true); return true }
         if (!visible) return false
         armed = true
+        // On the way first: a fast camera delivers pictures before it says that it is open, and "not armed" cannot become "ready" directly.
+        if (state == RecState.NOT_ARMED) move(RecState.PREVIEW)
         if (error?.code != "PREVIOUS_INTERRUPTED") error = null
         if (orientation.canDetectOrientation()) orientation.enable()
         CameraService.start(app)
@@ -245,7 +250,11 @@ class CameraController(private val app: Context) : StudioClient.Events {
 
     private fun lens(): Lens? = camera.lenses.let { all -> all.find { it.id == settings.value.lensId } ?: all.firstOrNull { it.facing == "back" } ?: all.firstOrNull() }
 
-    private suspend fun openPipeline() {
+    /** One after the other. Two overlapping ones would take the camera away from each other. */
+    private suspend fun openPipeline() = opening.withLock { openNow() }
+
+    private suspend fun openNow() {
+        if (!armed || state.busy) return
         recorder?.release()
         recorder = null
         recorderIsOpen = false
@@ -261,12 +270,15 @@ class CameraController(private val app: Context) : StudioClient.Events {
             applyPreviewMode()
             camera.onPreview = { preview.value = it; client.offerPreview(it) }
             controls = controls.copy(stabilised = s.stabilised)
-            camera.open(lens, s.format, r.surface, controls)
+            withTimeoutOrNull(15_000) { camera.open(lens, s.format, r.surface, controls); true } ?: error("The camera does not answer")
+            // Disarmed while the camera was starting: it must not stay on.
+            if (!armed) { camera.close(); return }
             recorderIsOpen = true
         } catch (e: Exception) {
             recorder?.release()
             recorder = null
             camera.close()
+            if (!armed) return
             reopenAt = mono() + 3000
             return pipelineError(e.message ?: "Camera could not be opened")
         }

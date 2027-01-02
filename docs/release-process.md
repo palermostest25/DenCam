@@ -3,7 +3,7 @@
 ## Make a release
 
 1. Set the version in `VERSION` and add a `## <version>` section to `CHANGELOG.md`. Say plainly what was tested on physical phones.
-2. Push to `main` and wait until Android, Apple, Windows and Protocol are green.
+2. Push to `main` and wait until Android, Apple, Windows and Protocol are green. If anything around Audacity changed, also run **Real Audacity** by hand: it records with the real program on both systems.
 3. `git tag v$(cat VERSION) && git push origin v$(cat VERSION)`
 
 The release workflow checks tag, version and changelog, runs every build and test again from that commit, and publishes the files with `SHA256SUMS`.

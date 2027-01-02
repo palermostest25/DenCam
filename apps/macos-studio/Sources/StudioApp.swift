@@ -81,7 +81,7 @@ let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? S
             server = StudioServer(studio: s, identity: identity)
             server?.start()
             notifier.ask(quiet: profile != nil)
-            Task { while !Task.isCancelled { sleep.set(s.working); followSession(s); try? await Task.sleep(for: .seconds(1)) } }
+            Task { while !Task.isCancelled { sleep.set(s.awake); followSession(s); try? await Task.sleep(for: .seconds(1)) } }
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { s.log("Mac woke up; refreshing camera connections"); s.dropConnections() }
             }
@@ -132,8 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let s = Self.model?.studio, s.working else { Self.model?.stop(); return .terminateNow }
         let a = NSAlert()
-        a.messageText = s.activeSession != nil ? "Cameras are still recording" : "Footage is still copying"
-        a.informativeText = "Closing Studio does not stop the cameras. They keep recording on the phones, and copying resumes when you open Studio again."
+        a.messageText = s.activeSession != nil ? "Cameras are still recording" : s.finishing ? "Files are still being made" : "Footage is still copying"
+        a.informativeText = "Closing Studio does not stop the cameras. They keep recording on the phones, and the rest goes on when you open Studio again."
         a.addButton(withTitle: "Cancel")
         a.addButton(withTitle: "Close Studio")
         guard a.runModal() == .alertSecondButtonReturn else { return .terminateCancel }

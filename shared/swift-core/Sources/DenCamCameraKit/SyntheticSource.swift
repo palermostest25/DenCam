@@ -51,11 +51,15 @@ import DenCamCore
             shared.timer = t
             t.resume()
         }
+        if openingTakes > 0 { try? await Task.sleep(for: .seconds(openingTakes)) }
     }
 
     public func close() { queue.sync { shared.timer?.cancel(); shared.timer = nil } }
 
     /// Test hooks for what iOS does to a real camera.
+    /// A real camera delivers its first pictures before it says that it is open.
+    public var openingTakes = 0.0
+    public var isRunning: Bool { queue.sync { shared.timer != nil } }
     public func simulateLoss(_ code: String, _ message: String) { close(); onEvent?(.lost(code, message)) }
 
     /// Frames that were never drawn because this computer was busy.

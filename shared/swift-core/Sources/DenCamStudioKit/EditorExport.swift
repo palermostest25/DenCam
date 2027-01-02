@@ -1,60 +1,39 @@
 import DenCamCore
 import Foundation
 
-/// The session as an editor sees it: one track per camera, the DJ recording, and markers. All times are milliseconds from the start of the timeline.
+/// The evening as an editor sees it: one track per camera, the clean sound, and markers. All times are milliseconds from the start of the timeline.
 public struct EditTimeline: Sendable {
     public struct Item: Sendable { public var path: String, name: String, start: Double, length: Double, width: Int, height: Int, fps: Int, range: String?, audio: Bool }
     public struct Track: Sendable { public var name: String, items: [Item] }
-    public var name: String, fps: Int, width: Int, height: Int, tracks: [Track] = [], master: Item?, markers: [(at: Double, text: String)] = []
+    public var name: String, fps: Int, width: Int, height: Int, tracks: [Track] = [], masters: [Item] = [], markers: [(at: Double, text: String)] = []
 
-    /// `files` maps clip IDs to verified copies. Nil when there is nothing to put on a timeline.
-    public init?(_ s: SessionRecord, files: [String: String], master: (path: String, length: Double)?) {
-        let used = s.cameras.compactMap { c -> (SessionCamera, [Clip])? in
-            let clips = c.clips.filter { files[$0.clipId] != nil && $0.durationMs > 0 && $0.fps > 0 }
-            return clips.isEmpty ? nil : (c, clips)
+    /// A whole evening: its sets one after another, each on a full second. Finished files all begin with their set; separate files lie where they were recorded.
+    public init?(_ name: String, sets: [SetPlan]) {
+        let all = sets.flatMap { $0.tracks.flatMap(\.items) }
+        guard let main = all.first else { return nil }
+        self.name = name
+        fps = Dictionary(grouping: all, by: \.fps).max { ($0.value.count, $0.key) < ($1.value.count, $1.key) }!.key
+        (width, height) = (main.width, main.height)
+        var at = 0.0
+        for s in sets {
+            func move(_ i: Item) -> Item { var i = i; i.start += at; return i }
+            for t in s.tracks where !t.items.isEmpty {
+                if let n = tracks.firstIndex(where: { $0.name == t.name }) { tracks[n].items += t.items.map(move) } else { tracks.append(Track(name: t.name, items: t.items.map(move))) }
+            }
+            masters += s.sounds.map(move)
+            if sets.count > 1 { markers.append((at, s.title)) }
+            markers += s.markers.map { ($0.at + at, $0.text) }
+            at += (max(s.length, 1000) / 1000).rounded(.up) * 1000
         }
-        guard let main = used.first?.1.first else { return nil }
-        // With the DJ recording aligned, its start is zero. Cameras without a match are placed by their measured start.
-        let aligned = used.compactMap { c, _ in c.audioOffsetMs.map { $0 - (c.startOffsetMs ?? 0) } }
-        let zero = master != nil && !aligned.isEmpty ? aligned.reduce(0, +) / Double(aligned.count) : 0
-        name = s.name
-        fps = Dictionary(grouping: used.flatMap(\.1), by: \.fps).max { ($0.value.count, $0.key) < ($1.value.count, $1.key) }!.key
-        let upright = main.rotation % 180 != 0
-        (width, height) = upright ? (main.height, main.width) : (main.width, main.height)
-        for (c, clips) in used {
-            let base = (master != nil ? c.audioOffsetMs : nil) ?? zero + (c.startOffsetMs ?? 0), speed = 1 + (master != nil ? c.audioDriftPpm ?? 0 : 0) / 1e6
-            func at(_ k: Clip) -> Double { base + c.manualOffsetMs + Double(k.startPtsUs) / 1000 * speed }
-            tracks.append(Track(name: c.name, items: clips.map { k in
-                let turned = k.rotation % 180 != 0
-                return Item(path: files[k.clipId]!, name: "\(c.name) \(k.seq)", start: at(k), length: Double(k.durationMs), width: turned ? k.height : k.width, height: turned ? k.width : k.height, fps: k.fps, range: k.dynamicRange, audio: k.audioCodec != nil)
-            }))
-            for k in clips where Double(k.gapBeforeUs) > 1e6 / Double(k.fps) { markers.append((at(k), "\(c.name): \(k.gapBeforeUs / 1000) ms missing before this file")) }
-        }
-        for q in s.cues ?? [] { markers.append((zero + q, "Sync flash")) }
-        if let master { self.master = Item(path: master.path, name: "DJ recording", start: 0, length: master.length, width: 0, height: 0, fps: fps, range: nil, audio: true) }
         fromZero()
     }
-
-    /// The part of the DJ recording that lies under the footage, in milliseconds from its beginning. Nil when they do not meet.
-    func overlap() -> (from: Double, length: Double)? {
-        guard let m = master else { return nil }
-        let items = tracks.flatMap(\.items), from = max(items.map(\.start).min()!, m.start), to = min(items.map { $0.start + $0.length }.max()!, m.start + m.length)
-        return to - from < 1000 ? nil : (from - m.start, to - from)
-    }
-
-    /// Puts the cut piece where the whole recording was. The timeline then begins with the footage.
-    mutating func use(cut path: String, _ part: (from: Double, length: Double)) {
-        master?.path = path
-        master?.start += part.from
-        master?.length = part.length
-        fromZero()
-    }
+    public struct SetPlan: Sendable { public var title: String, length: Double, tracks: [Track], sounds: [Item], markers: [(at: Double, text: String)] }
 
     /// An editor's timeline cannot begin before zero.
     private mutating func fromZero() {
-        let first = min(tracks.flatMap(\.items).map(\.start).min()!, self.master?.start ?? .infinity)
+        let first = (tracks.flatMap(\.items) + masters).map(\.start).min()!
         for t in tracks.indices { for i in tracks[t].items.indices { tracks[t].items[i].start -= first } }
-        self.master?.start -= first
+        for i in masters.indices { masters[i].start -= first }
         markers = markers.map { (max(0, $0.at - first), $0.text) }.sorted { $0.at < $1.at }
     }
 
@@ -74,7 +53,7 @@ public struct EditTimeline: Sendable {
         }
         return out
     }
-    var frames: Int { (tracks + (master.map { [Track(name: "", items: [$0])] } ?? [])).flatMap(placed).map { $0.start + $0.length }.max() ?? 1 }
+    var frames: Int { (tracks + masters.map { Track(name: "", items: [$0]) }).flatMap(placed).map { $0.start + $0.length }.max() ?? 1 }
 
     static func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
@@ -102,7 +81,7 @@ public struct EditTimeline: Sendable {
             refs[i.path] = (a, f)
             resources.append("<asset id=\"\(a)\" name=\"\(Self.escape(i.name))\" start=\"0s\" duration=\"\(max(1, Int(i.length * Double(i.fps) / 1000 + 0.01)))/\(i.fps)s\" hasVideo=\"1\" format=\"\(f)\"\(i.audio ? " hasAudio=\"1\" audioSources=\"1\" audioChannels=\"1\" audioRate=\"48000\"" : "")><media-rep kind=\"original-media\" src=\"\(Self.url(i.path))\"/></asset>")
         }
-        if let m = master {
+        for m in masters where refs[m.path] == nil {
             let a = id()
             refs[m.path] = (a, "")
             resources.append("<asset id=\"\(a)\" name=\"\(m.name)\" start=\"0s\" duration=\"\(Int(m.length))/1000s\" hasAudio=\"1\" audioSources=\"1\" audioChannels=\"2\"><media-rep kind=\"original-media\" src=\"\(Self.url(m.path))\"/></asset>")
@@ -115,22 +94,22 @@ public struct EditTimeline: Sendable {
         let story: String
         if multicam {
             var angles: [String] = []
-            for (n, track) in ((master.map { [Track(name: "DJ recording", items: [$0])] } ?? []) + tracks).enumerated() {
+            for (n, track) in ((masters.isEmpty ? [] : [Track(name: "Clean sound", items: masters)]) + tracks).enumerated() {
                 var at = 0, parts: [String] = []
                 for p in placed(track) {
                     if p.start > at { parts.append("<gap name=\"Gap\" offset=\"\(t(at))\" start=\"0s\" duration=\"\(t(p.start - at))\"/>") }
-                    parts.append(clip(p, nil, sound: p.item.path == master?.path))
+                    parts.append(clip(p, nil, sound: p.item.width == 0))
                     at = p.start + p.length
                 }
                 angles.append("<mc-angle name=\"\(Self.escape(track.name))\" angleID=\"A\(n)\">\n\(parts.joined(separator: "\n"))\n</mc-angle>")
             }
             let media = id()
             resources.append("<media id=\"\(media)\" name=\"\(Self.escape(name))\"><multicam format=\"\(sequence)\" tcStart=\"0s\" tcFormat=\"NDF\">\n\(angles.joined(separator: "\n"))\n</multicam></media>")
-            let sources = master == nil ? "<mc-source angleID=\"A0\" srcEnable=\"all\"/>" : "<mc-source angleID=\"A0\" srcEnable=\"audio\"/><mc-source angleID=\"A1\" srcEnable=\"video\"/>"
+            let sources = masters.isEmpty ? "<mc-source angleID=\"A0\" srcEnable=\"all\"/>" : "<mc-source angleID=\"A0\" srcEnable=\"audio\"/><mc-source angleID=\"A1\" srcEnable=\"video\"/>"
             story = "<mc-clip ref=\"\(media)\" offset=\"0s\" name=\"\(Self.escape(name))\" start=\"0s\" duration=\"\(t(total))\">\(sources)\n\(marks)</mc-clip>"
         } else {
             var parts = tracks.enumerated().flatMap { n, track in placed(track).map { clip($0, n + 1, sound: false) } }
-            if let m = master { parts += placed(Track(name: "", items: [m])).map { clip($0, -1, sound: true) } }
+            parts += placed(Track(name: "", items: masters)).map { clip($0, -1, sound: true) }
             story = "<gap name=\"Gap\" offset=\"0s\" start=\"0s\" duration=\"\(t(total))\">\n\(parts.joined(separator: "\n"))\n\(marks)</gap>"
         }
         return """
@@ -167,9 +146,9 @@ public struct EditTimeline: Sendable {
             }.joined(separator: "\n")
         }
         let video = tracks.map { "<track>\n\(items($0, "video"))\n</track>" }.joined(separator: "\n")
-        let sound = (master.map { [Track(name: "", items: [$0])] } ?? []) + tracks.map { Track(name: $0.name, items: $0.items.filter(\.audio)) }.filter { !$0.items.isEmpty }
-        // The microphones are there for reference; only the DJ recording is heard.
-        let audio = sound.enumerated().map { i, t in "<track>\(master != nil && i > 0 ? "<enabled>FALSE</enabled>" : "")\n\(items(t, "audio"))\n</track>" }.joined(separator: "\n")
+        let sound = (masters.isEmpty ? [] : [Track(name: "", items: masters)]) + tracks.map { Track(name: $0.name, items: $0.items.filter(\.audio)) }.filter { !$0.items.isEmpty }
+        // The microphones are there for reference; only the clean sound is heard.
+        let audio = sound.enumerated().map { i, t in "<track>\(!masters.isEmpty && i > 0 ? "<enabled>FALSE</enabled>" : "")\n\(items(t, "audio"))\n</track>" }.joined(separator: "\n")
         let marks = markers.map { "<marker><name>\(Self.escape($0.text))</name><in>\(Int($0.at * Double(fps) / 1000))</in><out>-1</out></marker>" }.joined(separator: "\n")
         return """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -190,34 +169,54 @@ public struct EditTimeline: Sendable {
 }
 
 extension Studio {
-    /// Writes timeline files that point at the verified copies. The footage itself is not touched and older exports are kept.
-    /// `cut` writes a piece of the DJ recording (start and length in milliseconds) to a new file; it is used once an angle is lined up.
-    public func exportForEditors(_ sid: String, master: (path: String, length: Double)?, cut: (@Sendable (Double, Double, URL) throws -> Void)? = nil) async -> (message: String, folder: URL?) {
-        guard let s = sessions[sid] else { return ("Unknown session.", nil) }
-        let mine = transfers.values.filter { $0.sessionId == sid }
-        let files = Dictionary(uniqueKeysWithValues: mine.compactMap { t in t.state == .verified ? t.path.flatMap { FileManager.default.fileExists(atPath: $0) ? (t.clip.clipId, $0) : nil } : nil })
-        guard let whole = EditTimeline(s, files: files, master: master) else { return ("No copied footage can be reached. Copy the clips first and connect the drive.", nil) }
-        let stamp = DateFormatter()
-        stamp.locale = Locale(identifier: "en_US_POSIX")
-        stamp.dateFormat = "yyyy-MM-dd_HHmmss"
-        let matched = s.cameras.contains { c in c.audioOffsetMs != nil && c.clips.contains { files[$0.clipId] != nil } }, part = matched ? whole.overlap() : nil
-        let folder = "\(s.folder)/exports/\(stamp.string(from: Date()))", destination = destination
+    /// What the evening contains, set by set: the finished files where there are any, otherwise the separate ones.
+    func plans(_ e: EventRecord) -> [EditTimeline.SetPlan] {
+        sets(e).compactMap { g in
+            let zero = g.first.zeroMs ?? 0
+            func path(_ f: String) -> String? { (try? destination.resolve(e.folder, f)).flatMap { Storage.exists($0) ? $0.path : nil } }
+            var tracks: [EditTimeline.Track] = [], marks: [(at: Double, text: String)] = [], sounds: [EditTimeline.Item] = []
+            for c in g.cameras {
+                var items: [EditTimeline.Item] = [], used: Set<String> = []
+                for m in g.first.made ?? [] where m.deviceId == c.deviceId {
+                    guard let p = path(m.file) else { continue }
+                    used.formUnion(m.clips)
+                    items.append(.init(path: p, name: c.name, start: 0, length: m.lengthMs, width: m.width, height: m.height, fps: m.fps, range: m.range, audio: m.audio))
+                }
+                for p in parts(g, c.deviceId) {
+                    let k = p.clip, at = p.offsetMs - zero + Double(k.startPtsUs) / 1000, turned = k.rotation % 180 != 0
+                    guard k.durationMs > 0, k.fps > 0 else { continue }
+                    if Double(k.gapBeforeUs) > 1e6 / Double(k.fps) { marks.append((at, "\(c.name): \(k.gapBeforeUs / 1000) ms missing here")) }
+                    if !used.contains(k.clipId), Storage.exists(p.url) { items.append(.init(path: p.url.path, name: "\(c.name) \(k.seq)", start: at, length: Double(k.durationMs), width: turned ? k.height : k.width, height: turned ? k.width : k.height, fps: k.fps, range: k.dynamicRange, audio: k.audioCodec != nil)) }
+                }
+                // Two files that begin together, after a change of picture size, each need a track.
+                let own = items.filter { $0.start == 0 }, rest = items.filter { $0.start != 0 }
+                tracks.append(.init(name: c.name, items: Array(own.prefix(1)) + rest))
+                for (n, i) in own.dropFirst().enumerated() { tracks.append(.init(name: "\(c.name) (\(n + 2))", items: [i])) }
+            }
+            for m in g.sessions.flatMap({ $0.sounds ?? [] }).compactMap(\.made).prefix(1) { if let p = path(m.file) { sounds.append(.init(path: p, name: "Clean sound", start: 0, length: m.lengthMs, width: 0, height: 0, fps: 30, range: nil, audio: true)) } }
+            for s in g.sessions { for q in s.cues ?? [] { marks.append((q - zero, "Sync flash")) } }
+            return tracks.allSatisfy(\.items.isEmpty) ? nil : .init(title: title(g), length: max(length(g), tracks.flatMap(\.items).map { $0.start + $0.length }.max() ?? 0), tracks: tracks, sounds: sounds, markers: marks)
+        }
+    }
+
+    /// Writes timeline files that point at the finished files. The footage is not touched and older edit files are kept.
+    public func writeEditFiles(_ id: String) async -> (message: String, folder: URL?) {
+        guard let e = events[id] else { return ("This event is gone.", nil) }
+        let all = plans(e)
+        guard let line = EditTimeline(e.name, sets: all) else { return ("No copied footage can be reached. Copy it first and connect the drive.", nil) }
+        let folder = "\(e.folder)/Edit files/\(FileNames.date(Date(), "yyyy-MM-dd HH.mm.ss"))", destination = destination
         do {
-            let (out, isCut) = try await background { () -> (URL, Bool) in
-                var line = whole, isCut = false
+            let out = try await background { () -> URL in
                 let url = try destination.resolve(folder)
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                if let cut, let part {
-                    let piece = url.appendingPathComponent("dj-recording-cut.wav")
-                    do { try cut(part.from, part.length, piece); line.use(cut: piece.path, part); isCut = true } catch { try? FileManager.default.removeItem(at: piece) }
-                }
-                try Data(line.fcpxml(multicam: false).utf8).write(to: url.appendingPathComponent("resolve-timeline.fcpxml"))
-                try Data(line.fcpxml(multicam: true).utf8).write(to: url.appendingPathComponent("final-cut-multicam.fcpxml"))
-                try Data(line.premiere().utf8).write(to: url.appendingPathComponent("premiere.xml"))
-                return (url, isCut)
+                try Data(line.fcpxml(multicam: false).utf8).write(to: url.appendingPathComponent("DaVinci Resolve.fcpxml"))
+                try Data(line.fcpxml(multicam: true).utf8).write(to: url.appendingPathComponent("Final Cut Pro.fcpxml"))
+                try Data(line.premiere().utf8).write(to: url.appendingPathComponent("Premiere Pro.xml"))
+                return url
             }
-            let left = mine.count - files.count
-            return ("Files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? " \(left) clips are not copied yet and are missing from them." : "") + (master == nil ? " There is no DJ recording in them." : isCut ? " The DJ recording is lined up and cut to the footage." : !matched ? " The DJ recording could not be lined up with any camera, so it lies at the start, uncut." : " The DJ recording is not cut."), out)
+            update(event: id) { $0.editFolder = folder }
+            let left = transfers.values.count { t in t.state != .verified && sets(e).contains { $0.sessions.contains { $0.id == t.sessionId } } }, silent = all.filter(\.sounds.isEmpty).map(\.title)
+            return ("The files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? " \(left) clips are not copied yet and are missing from them." : "") + (silent.isEmpty ? "" : " Without clean sound: \(silent.joined(separator: ", "))."), out)
         } catch { return ("The files could not be written: \(error.localizedDescription)", nil) }
     }
 }

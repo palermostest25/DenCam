@@ -22,11 +22,11 @@ enum ObsPassword {
 
 // MARK: Global shortcuts
 
-enum Shortcut: UInt32 { case record = 1, stop = 2 }
+enum Shortcut: UInt32 { case record = 1, stop = 2, pause = 3 }
 
 /// Registered with macOS only while the operator wants them. macOS refuses a combination another app already owns.
 @MainActor final class Hotkeys {
-    static let help = "Control-Option-Shift-R starts all cameras, Control-Option-Shift-S asks to stop them, also while Rekordbox is in front."
+    static let help = "Control-Option-Shift-R starts all cameras, P pauses them, S asks to stop them, each with Control-Option-Shift, also while another app is in front."
     var pressed: (Shortcut) -> Void = { _ in }
     private var refs: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
@@ -46,7 +46,7 @@ enum Shortcut: UInt32 { case record = 1, stop = 2 }
                 return noErr
             }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
-        for (key, which) in [(kVK_ANSI_R, Shortcut.record), (kVK_ANSI_S, .stop)] {
+        for (key, which) in [(kVK_ANSI_R, Shortcut.record), (kVK_ANSI_S, .stop), (kVK_ANSI_P, .pause)] {
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(UInt32(key), UInt32(controlKey | optionKey | shiftKey), EventHotKeyID(signature: 0x4443_414D, id: which.rawValue), GetApplicationEventTarget(), 0, &ref)
             guard status == noErr, let ref else { set(false); return false }

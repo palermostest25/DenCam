@@ -17,6 +17,9 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: "3.13" }
       - run: pip install -q -r tools/requirements.txt
+      - name: FFmpeg, which the tests make and read their files with
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
       - name: Core tests with simulated cameras
         run: dotnet test apps/windows-studio/tests/DenCam.Core.Tests --logger "console;verbosity=normal"
         env: { DENCAM_PYTHON: python }

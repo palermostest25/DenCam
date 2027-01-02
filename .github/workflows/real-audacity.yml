@@ -1,0 +1,96 @@
+# The link to Audacity against the real program, with a virtual sound card. Run by hand, and before a release that touches it.
+name: Real Audacity
+on:
+  workflow_dispatch:
+permissions: { contents: read }
+env: { AUDACITY: https://github.com/audacity/audacity/releases/download/Audacity-3.7.9 }
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      - name: Sound card, Audacity and its remote control
+        shell: powershell
+        run: |
+          Set-Service Audiosrv -StartupType Automatic; Start-Service Audiosrv
+          curl.exe -sLo vb.zip https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip; Expand-Archive vb.zip vb
+          $s = New-Object Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine"); $s.Open("ReadWrite"); $s.Add((Get-AuthenticodeSignature vb\vbaudio_cable64_win10.cat).SignerCertificate); $s.Close()
+          (Start-Process vb\VBCABLE_Setup_x64.exe -ArgumentList "-i", "-h" -PassThru).WaitForExit(90000) | Out-Null
+          Get-CimInstance Win32_SoundDevice | Select-Object Name, Status | Out-String
+          curl.exe -sLo audacity.exe "$env:AUDACITY/audacity-win-3.7.9-64bit.exe"
+          Start-Process .\audacity.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          foreach ($r in "HKLM:", "HKCU:") { foreach ($k in "", "\NonPackaged") { $p = "$r\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone$k"; New-Item -Force $p | Out-Null; Set-ItemProperty $p Value Allow } }
+          $cfg = "$env:APPDATA\audacity\audacity.cfg"; $dir = "$env:ProgramFiles\Audacity\modules"
+          $when = (Get-Item "$dir\mod-script-pipe.dll").LastWriteTime.ToString("yyyy-MM-ddTHH:mm:ss")
+          New-Item -ItemType Directory -Force (Split-Path $cfg) | Out-Null
+          [IO.File]::WriteAllText($cfg, "PrefsVersion=1.1.1r1`r`nSendAnonymousUsageInfo=0`r`n[GUI]`r`nShowSplashScreen=0`r`n[Update]`r`nDefaultUpdatesChecking=0`r`nUpdateNoticeShown=1`r`n[Module]`r`nmod-script-pipe=1`r`n[ModulePath]`r`nmod-script-pipe=$($dir.Replace('\','\\'))\\mod-script-pipe.dll`r`n[ModuleDateTime]`r`nmod-script-pipe=$when`r`n")
+          # The first start forgets these settings and shows a notice, which has to be closed once by hand. The second start finds it closed.
+          $a = Start-Process "$env:ProgramFiles\Audacity\Audacity.exe" -PassThru; Start-Sleep 25; $a.Kill(); Start-Sleep 2
+          (Get-Content $cfg) -replace '^\[Update\]$', "[Update]`r`nUpdateNoticeShown=1`r`nUpdateScheduledTime=4000000000000" -replace '^\[GUI\]$', "[GUI]`r`nShowSplashScreen=0" | Set-Content $cfg
+          Start-Process "$env:ProgramFiles\Audacity\Audacity.exe"; Start-Sleep 25
+          [IO.Directory]::GetFiles("\\.\pipe\") | Select-String SrvPipe
+          Get-Content $cfg
+      - name: Record, stop and export
+        shell: powershell
+        env: { DENCAM_AUDACITY: real }
+        run: |
+          python -c "import wave,struct,math; w=wave.open('tone.wav','wb'); w.setparams((2,2,48000,0,'NONE','')); w.writeframes(b''.join(struct.pack('<hh',v,v) for v in (int(9000*math.sin(i/16)) for i in range(48000*20))))"
+          $p = New-Object System.Media.SoundPlayer "$PWD\tone.wav"; $p.PlayLooping()
+          dotnet test apps/windows-studio/tests/DenCam.Core.Tests --filter "FullyQualifiedName~Audacity_records" --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true; $code = $LASTEXITCODE
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = New-Object Drawing.Bitmap([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width, [Windows.Forms.Screen]::PrimaryScreen.Bounds.Height); [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$PWD\screen.png")
+          exit $code
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: real-audacity-windows, path: screen.png, if-no-files-found: ignore }
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sound card, Audacity and its remote control
+        run: |
+          brew install --cask blackhole-2ch && sudo killall coreaudiod; sleep 5
+          brew install switchaudio-osx && SwitchAudioSource -t output -s "BlackHole 2ch" && SwitchAudioSource -t input -s "BlackHole 2ch"
+          curl -sLo audacity.dmg "$AUDACITY/audacity-macOS-3.7.9-universal.dmg"
+          yes | hdiutil attach audacity.dmg -mountpoint /tmp/aud > /dev/null; cp -R /tmp/aud/Audacity.app /Applications/; xattr -dr com.apple.quarantine /Applications/Audacity.app
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            sudo sqlite3 "$db" "INSERT OR REPLACE INTO access(service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) VALUES('kTCCServiceMicrophone','org.audacityteam.audacity',0,2,3,1,'UNUSED',0);" || true
+          done
+          sudo pkill tccd || true
+          m="$(find /Applications/Audacity.app -name 'mod-script-pipe*' | head -1)"; echo "$m"
+          d="$HOME/Library/Application Support/audacity"; mkdir -p "$d"
+          printf 'PrefsVersion=1.1.1r1\nSendAnonymousUsageInfo=0\n[GUI]\nShowSplashScreen=0\n[Update]\nDefaultUpdatesChecking=0\nUpdateNoticeShown=1\n[Module]\nmod-script-pipe=1\n[ModulePath]\nmod-script-pipe=%s\n[ModuleDateTime]\nmod-script-pipe=%s\n' "$m" "$(date -r "$m" +%Y-%m-%dT%H:%M:%S)" > "$d/audacity.cfg"
+          # The first start forgets these settings and shows a notice, which has to be closed once by hand. The second start finds it closed.
+          open /Applications/Audacity.app; sleep 30; pkill -9 Audacity; sleep 2; rm -rf "$d/SessionData"
+          perl -pi -e 's/^\[Update\]$/[Update]\nUpdateNoticeShown=1\nUpdateScheduledTime=4000000000000/; s/^\[GUI\]$/[GUI]\nShowSplashScreen=0/' "$d/audacity.cfg"
+          open /Applications/Audacity.app; sleep 30; ls -la /tmp/audacity_script_pipe* || true; cat "$d/audacity.cfg"; screencapture -x before.png || true
+      - name: Record, stop and export
+        env: { DENCAM_AUDACITY: real }
+        run: |
+          python3 -c "import wave,struct,math; w=wave.open('tone.wav','wb'); w.setparams((2,2,48000,0,'NONE','')); w.writeframes(b''.join(struct.pack('<hh',v,v) for v in (int(9000*math.sin(i/16)) for i in range(48000*600))))"
+          afplay tone.wav &
+          # macOS asks once whether Audacity may record. The person at the computer answers Allow; so does this.
+          (for i in $(seq 400); do osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' >/dev/null 2>&1 && echo allowed; sleep 1; done) &
+          look() { pgrep -l Audacity; lsof -n 2>/dev/null | grep audacity_script || echo "nobody has the pipes open"; ls ~/Library/Logs/DiagnosticReports 2>/dev/null; }
+          look
+          osascript -e 'tell application "Audacity" to activate' || true
+          # The first recording waits until the question is answered. The test begins after that, like a second try by a person.
+          python3 - <<'PY'
+          import os, time
+          base = "/tmp/audacity_script_pipe."
+          to, back = open(f"{base}to.{os.getuid()}", "w"), open(f"{base}from.{os.getuid()}")
+          for c in ("Record1stChoice:", "Stop:"):
+              print(c, file=to, flush=True)
+              while (line := back.readline().strip()): print(line)
+              time.sleep(2)
+          PY
+          cd shared/swift-core && swift build --build-tests 2>&1 | tail -1; look
+          c=0; swift test --skip-build --filter recordsStopsAndExports || c=$?
+          look; screencapture -x ../../after.png || true; exit $c
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: real-audacity-macos, path: "*.png", if-no-files-found: ignore }

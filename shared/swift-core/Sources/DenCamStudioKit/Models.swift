@@ -177,6 +177,10 @@ public struct StudioSettings: Codable, Sendable, Equatable {
     public var finishAutomatically = true, djFolder = "", djBookmark: Data?, revision = 2
     public var batteryWarning = 20, batteryCritical = 10, storageMargin = 15, muteWarnings = false
     public var shortcuts = false, setups: [SavedSetup] = [], obs = ObsSettings(), cueSound = false
+    /// Where the clean sound comes from: off, audacity (Studio runs Audacity 3) or folder (any program that saves recordings there).
+    public var soundSource = "off", soundThroughBreaks = false
+    public var joinFiles = true, keepPieces = true, editFiles = true, namePattern = FileNames.standard, setWord = "Set"
+    public var askBeforePause = true, armAutomatically = true, tileColumns = 0
     public var pictureFeed = false, feedPort: UInt16 = 47810, feedToken = ""
     public init() {}
 
@@ -194,6 +198,10 @@ public struct StudioSettings: Codable, Sendable, Equatable {
         djBookmark = try? c.decodeIfPresent(Data.self, forKey: .djBookmark)
         // Until 1.1 copying waited for the end of the session unless it was turned on. Now it is the normal way; turning it off again stays off.
         if (try? c.decodeIfPresent(Int.self, forKey: .revision)) == nil { copyWhileRecording = true; copyLimitMBps = 0; if parallelTransfers == 2 { parallelTransfers = 4 } }
+        get(.soundSource, &soundSource); get(.soundThroughBreaks, &soundThroughBreaks); get(.joinFiles, &joinFiles); get(.keepPieces, &keepPieces); get(.editFiles, &editFiles)
+        get(.namePattern, &namePattern); get(.setWord, &setWord); get(.askBeforePause, &askBeforePause)
+        get(.armAutomatically, &armAutomatically); get(.tileColumns, &tileColumns)
+        if !djFolder.isEmpty, !c.contains(.soundSource) { soundSource = "folder" } // it was looked for before there was a choice
         get(.pictureFeed, &pictureFeed); get(.feedPort, &feedPort); get(.feedToken, &feedToken)
     }
 

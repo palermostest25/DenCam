@@ -30,8 +30,8 @@ public class NewFunctionTests
 
         await rig.Studio.StopAsync();
         await Rig.Until(() => rig.Studio.Transfers.All(t => t.State == TransferState.Verified), 60, "everything verified after the stop");
-        var (_, folder) = await rig.Studio.ExportForEditorsAsync(s, null);
-        Assert.Equal(["final-cut-multicam.fcpxml", "premiere.xml", "resolve-timeline.fcpxml"], Directory.GetFiles(folder!).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        var (_, folder) = await rig.Studio.WriteEditFilesAsync(rig.Studio.FindEvent(s.Event)!);
+        Assert.Equal(["DaVinci Resolve.fcpxml", "Final Cut Pro.fcpxml", "Premiere Pro.xml"], Directory.GetFiles(folder!).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Contains("Sim 1: simulated log line", await rig.Studio.ReportAsync("t"));
     }
 
@@ -66,71 +66,64 @@ public class NewFunctionTests
         before = Safe(other);
         await Rig.Until(() => Safe(other) > before, 20, "the other phone copies again", State);
 
-        await rig.Studio.StopAsync();
+        await rig.Studio.StopAllAsync();
+        var e = rig.Studio.FindEvent(s.Event)!;
         await Rig.Until(() => rig.Studio.PackUp is not null, 5, "says what is left");
-        await Rig.Until(() => rig.Studio.Complete(rig.Studio.Sessions.Find(s.Id)!), 60, "all here", State);
+        await Rig.Until(() => rig.Studio.Complete(e), 60, "all here", State);
         await Rig.Until(() => Listed() == 0, 40, "phone is empty, also after a lost receipt", State);
         var record = rig.Studio.Sessions.Find(s.Id)!;
         var clips = ClipInfo.From(record.Cameras.First(c => c.DeviceId == small.Id).Manifest).ToList();
         Assert.Equal(Enumerable.Range(1, clips.Count), clips.Select(k => k.Seq)); // the timing of every file is still known
-        var (_, folder) = await rig.Studio.ExportForEditorsAsync(record, null);
-        Assert.Contains($"{clips.Count:000000}.mp4", File.ReadAllText(Path.Combine(folder!, "resolve-timeline.fcpxml")));
+        while (await rig.Studio.FinishOnceAsync()) { }
+        Assert.True(rig.Studio.PackUp!.Value.Done);
+        Assert.Contains("All footage is on the drive and checked", rig.Studio.PackUp.Value.Text);
+        Assert.Equal(["Edit files", "Original files", "Set 1 - Sim 1.mp4", "Set 1 - Sim 2.mp4"], Directory.GetFileSystemEntries(rig.Studio.Destination.Resolve(e.Folder)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(clips.Count, record.Made!.First(m => m.DeviceId == small.Id).Clips.Count);
     }
 
-    sealed class FakeAudio(Studio studio) : IAudioTools
-    {
-        public List<(double From, double Length)> Cuts = [];
-        public (string, double)? Measure(SessionRecord s) => s.MasterAudio == null ? null : (studio.Destination.Resolve(s.Folder, "audio", s.MasterAudio), 600_000);
-        public double? LengthOf(string file) => file.EndsWith("broken.wav") ? null : 600_000;
-        public Task<string> ImportAsync(SessionRecord s, string source)
-        {
-            Directory.CreateDirectory(studio.Destination.Resolve(s.Folder, "audio"));
-            File.Copy(source, studio.Destination.Resolve(s.Folder, "audio", "dj-master.wav"));
-            s.MasterAudio = "dj-master.wav";
-            return Task.FromResult("Imported.");
-        }
-        public Task<string> AlignAsync(SessionRecord s) { foreach (var c in s.Cameras) c.AudioOffsetMs = 200_000 + c.StartOffsetMs; return Task.FromResult("ok"); }
-        public void Cut(string source, double from, double length, string to) { Cuts.Add((from, length)); File.WriteAllText(to, "cut"); }
-    }
-
+    /// <summary>Two sets with a break and Audacity; one camera dies in the first set and goes on in it.</summary>
     [Fact]
-    public async Task After_a_session_the_recording_is_found_cut_and_everything_is_ready()
+    public async Task An_evening_with_a_break_and_a_camera_that_starts_again()
     {
         await using var rig = new Rig();
-        var audio = new FakeAudio(rig.Studio);
-        rig.Studio.Audio = audio;
-        rig.Studio.Settings.CopyWhileRecording = true;
-        var dj = Directory.CreateDirectory(Path.Combine(rig.Dir, "dj", "2026")).FullName;
-        rig.Studio.Settings.DjFolder = Path.GetDirectoryName(dj)!;
-        await rig.StartSim(2, "--segment", "1");
-        var s = await rig.Studio.RecordAsync("Gig", rig.Studio.Cameras);
-        await Task.Delay(12_500);
-        Assert.False(await rig.Studio.FinishOnceAsync()); // never during a recording
-        await rig.Studio.StopAsync();
-        await Rig.Until(() => rig.Studio.Complete(s), 40, "all here");
-        List<string> told = [];
-        rig.Studio.Finished += (a, b) => told.Add(a + b);
+        using var fake = new FakeAudacity();
+        var studio = rig.Studio;
+        (studio.Settings.CopyWhileRecording, studio.Settings.SoundSource, studio.Audacity, studio.Reader) = (true, "audacity", fake.Link(), new FfmpegSound());
+        await rig.StartSim(3, "--segment", "2", "--clip-bytes", "1000000", "--fault", "3:interrupt");
+        foreach (var c in studio.Cameras.Take(2)) await studio.CommandAsync(c, "DISARM");
+        await Rig.Until(() => studio.Cameras.Count(c => c.Armed) == 1, 5, "off");
+        await studio.WakeAsync(studio.Cameras);
+        Assert.All(studio.Cameras, c => Assert.Equal("READY", c.RecState));
 
-        Assert.True(await rig.Studio.FinishOnceAsync()); // no DJ recording yet
-        Assert.Contains("no DJ recording in them. Import it", rig.Studio.PackUp!.Value.Text);
-        Assert.True(rig.Studio.PackUp!.Value.Done);
-        Assert.False(await rig.Studio.FinishOnceAsync());
+        string State() => string.Join("\n", studio.LogLines.TakeLast(25));
+        var one = await studio.RecordAsync("Hub", studio.Cameras);
+        var weak = studio.Cameras.First(c => c.Name == "Sim 3");
+        Assert.All(one.Cameras, c => Assert.True(c.Started));
+        await Rig.Until(() => studio.Sound.Status == SoundStatus.Recording, 10, "Audacity records", State);
+        await Rig.Until(() => weak.RecState == "INTERRUPTED", 15, "interrupted");
+        await Rig.Until(() => studio.Alerts.Has(weak.Id + "/state"), 5, "alert");
+        var again = await studio.RecordAsync("", [weak]);
+        Assert.NotEqual(one.Id, again.Id);
+        Assert.Equal(1, again.Set);
+        Assert.True(again.Cameras[0].StartOffsetMs > 2000); // counted from the beginning of the set, not from its own
+        Assert.Equal(3, studio.Expected.Count);
+        await studio.StopAsync();
+        Assert.Null(studio.Sessions.Active);
+        Assert.Equal(one.Event, studio.Paused?.Id);
 
-        foreach (var (name, at) in new[] { ("old.wav", s.Started.AddMinutes(-1)), ("broken.wav", s.Stopped!.Value), ("cover.jpg", s.Stopped.Value), ("set.wav", s.Stopped.Value.AddSeconds(1)) })
-        {
-            File.WriteAllText(Path.Combine(dj, name), name);
-            File.SetLastWriteTimeUtc(Path.Combine(dj, name), at.UtcDateTime);
-        }
-        for (var i = 0; i < 60 && !await rig.Studio.FinishOnceAsync(); i++) await Task.Delay(500); // a file changed seconds ago may still be growing
-        Assert.Equal("set.wav", File.ReadAllText(rig.Studio.Destination.Resolve(s.Folder, "audio", "dj-master.wav")));
-        Assert.Contains("lined up and cut to the footage", rig.Studio.PackUp!.Value.Text);
-        Assert.Equal(2, told.Count);
-        var (from, length) = Assert.Single(audio.Cuts);
-        Assert.InRange(from, 199_000, 201_000);
-        Assert.InRange(length, 9_000, 25_000);
-        var last = Directory.GetDirectories(rig.Studio.Destination.Resolve(s.Folder, "exports")).Order().Last();
-        Assert.Contains("dj-recording-cut.wav", File.ReadAllText(Path.Combine(last, "premiere.xml")));
-        Assert.True(File.Exists(Path.Combine(last, "dj-recording-cut.wav")));
+        var two = await studio.RecordAsync("ignored during a break", [.. studio.Cameras.Take(2)], "Anna");
+        Assert.Equal((one.Event, 2), (two.Event, two.Set));
+        await Rig.Until(() => studio.Sound.Status == SoundStatus.Recording, 10, "Audacity records again", State);
+        await Task.Delay(3000);
+        await studio.StopAllAsync();
+        var e = studio.FindEvent(one.Event)!;
+        await Rig.Until(() => studio.Complete(e) && studio.Sound.Status == SoundStatus.Off, 60, "all here", State);
+        while (await studio.FinishOnceAsync()) { }
+        var top = Directory.GetFileSystemEntries(studio.Destination.Resolve(e.Folder)).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToList();
+        Assert.True(top.SequenceEqual(["Edit files", "Original files", "Set 1 - Audio.wav", "Set 1 - Sim 1.mp4", "Set 1 - Sim 2.mp4", "Set 1 - Sim 3.mp4", "Set 2 Anna - Audio.wav", "Set 2 Anna - Sim 1.mp4", "Set 2 Anna - Sim 2.mp4"]), string.Join("\n", top) + "\n" + State());
+        var freed = await studio.FreePhonesAsync(e);
+        Assert.Equal(4, freed.Split("done").Length);
+        await Rig.Until(() => studio.Cameras.All(c => c.Manifests.Values.All(m => m.Arr("clips").Count == 0)), 10, "phones are empty");
     }
 
     [Fact]
@@ -258,35 +251,20 @@ public class NewFunctionTests
     [Fact]
     public void Editor_timeline_matches_the_mac()
     {
-        static JsonObject Clip(int camera, int seq, long start, long length, long gap = 0, string? range = null) => new()
-        {
-            ["clipId"] = $"00000000-0000-4000-8000-{camera:000000}{seq:000000}", ["seq"] = seq, ["file"] = $"{seq:000000}.mp4", ["bytes"] = 1, ["sha256"] = new string('a', 64), ["startPtsUs"] = start * 1000, ["durationMs"] = length,
-            ["width"] = 1920, ["height"] = 1080, ["fps"] = 30, ["codec"] = "hevc", ["rotation"] = camera == 2 ? 90 : 0, ["gapBeforeUs"] = gap, ["audioCodec"] = camera == 3 ? null : "aac", ["dynamicRange"] = range,
-        };
-        static SessionCamera Cam(int n, string name, params JsonNode[] clips) => new() { DeviceId = $"{n}", Name = name, Folder = $"0{n}", Manifest = new() { ["clips"] = new JsonArray(clips) } };
-        var s = new SessionRecord { Id = "00000000-0000-4000-8000-000000000000", Name = "Perth & <DJ> Hub", Cues = [5000] };
-        s.Cameras = [Cam(1, "Decks", Clip(1, 1, 0, 60_000), Clip(1, 2, 60_000, 60_000), Clip(1, 3, 125_000, 10_000, 5_000_000)), Cam(2, "Front", Clip(2, 1, 0, 60_000), Clip(2, 2, 60_000, 60_000)), Cam(3, "Side", Clip(3, 1, 0, 60_000, 0, "hlg"))];
-        (s.Cameras[0].StartOffsetMs, s.Cameras[0].AudioOffsetMs, s.Cameras[0].AudioDriftPpm) = (20, 90_020, 100);
-        (s.Cameras[1].StartOffsetMs, s.Cameras[1].ManualOffsetMs) = (50, 100);
-        var files = s.Cameras.SelectMany(c => ClipInfo.From(c.Manifest).Select(k => (k.ClipId, Path: $@"E:\My SSD\DenCam\{c.Folder}\{k.File}"))).ToDictionary(x => x.ClipId, x => x.Path);
-        Assert.Null(EditTimeline.Create(s, new Dictionary<string, string>(), null));
-
-        var with = EditTimeline.Create(s, files, (@"E:\My SSD\DenCam\audio\dj-master.wav", 600_000))!;
-        Assert.Equal([[2701, 4501, 6451], [2705, 4505], [2700]], with.Tracks.Select(t => with.Place(t).Select(p => p.Start).ToArray()).ToArray());
-        Assert.Equal([1800, 1800, 300], with.Place(with.Tracks[0]).Select(p => p.Length));
-        Assert.Equal(18_000, with.Frames);
-        Assert.Equal([95_000, 215_032], with.Markers.Select(m => (int)m.At));
-
-        var cut = EditTimeline.Create(s, files, (@"E:\My SSD\DenCam\audio\dj-master.wav", 200_000))!;
-        Assert.Equal((90_000, 110_000), cut.Overlap()); // the recording ended before the last file
-        cut.Use(@"E:\cut.wav", cut.Overlap()!.Value);
-        Assert.Equal([[1, 1801, 3751], [5, 1805], [0]], cut.Tracks.Select(t => cut.Place(t).Select(p => p.Start).ToArray()).ToArray());
-        Assert.Equal((0, 110_000, @"E:\cut.wav"), (cut.Master!.Start, cut.Master.Length, cut.Master.Path));
-
-        files.Remove("00000000-0000-4000-8000-000003000001"); // not copied yet
-        var without = EditTimeline.Create(s, files, null)!;
-        Assert.Equal(["Decks", "Front"], without.Tracks.Select(t => t.Name));
-        Assert.Equal([4, 1804], without.Place(without.Tracks[1]).Select(p => p.Start));
+        static EditTimeline.Item Item(string n, double start, double length, bool upright = false, string? range = null, bool sound = false) =>
+            new($@"E:\My SSD\DenCam\{n}", n, start, length, sound ? 0 : upright ? 1080 : 1920, sound ? 0 : upright ? 1920 : 1080, 30, range, n != "s1.mp4");
+        var one = new EditTimeline.SetPlan("Set 1", 61_000.4, [new("Decks", [Item("a1.mp4", 0, 61_000)]), new("Front", [Item("b1.mp4", 0, 60_500, true)]), new("Side", [Item("s1.mp4", 125, 20_000, false, "hlg"), Item("s2.mp4", 20_140, 20_000)])], [Item("a1.wav", 0, 61_000, sound: true)], [(5000, "Sync flash")]);
+        var two = new EditTimeline.SetPlan("Set 2 Anna", 10_500, [new("Side", [Item("s3.mp4", 40, 9000)]), new("Decks", [Item("a2.mp4", 0, 10_500)]), new("Empty", [])], [], []);
+        Assert.Null(EditTimeline.Create("x", [new("Set 1", 0, [], [], [])]));
+        var with = EditTimeline.Create("Perth & <DJ> Hub", [one, two])!;
+        var without = EditTimeline.Create("Perth & <DJ> Hub", [two])!;
+        Assert.Equal(["Decks", "Front", "Side"], with.Tracks.Select(t => t.Name));
+        Assert.Equal([[0, 1860], [0], [4, 604, 1861]], with.Tracks.Select(t => with.Place(t).Select(p => p.Start).ToArray()).ToArray());
+        Assert.Equal([600, 600, 270], with.Place(with.Tracks[2]).Select(p => p.Length));
+        Assert.Equal(2175, with.Frames);
+        Assert.Equal(["0 Set 1", "5000 Sync flash", "62000 Set 2 Anna"], with.Markers.Select(m => $"{(int)m.At} {m.Text}"));
+        Assert.Equal(61_000, Assert.Single(with.Masters).Length);
+        Assert.Empty(without.Markers);
 
         string[] texts = [with.Fcpxml(false), with.Fcpxml(true), with.Premiere(), without.Fcpxml(true)];
         foreach (var t in texts)

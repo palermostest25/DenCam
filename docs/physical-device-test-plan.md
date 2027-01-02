@@ -23,19 +23,19 @@ Write down once: date, DenCam version, router, laptop. Per phone: model, OS vers
 
 ## 2. A short take that tries the functions
 
-Play music with a clear beat, and record it in Rekordbox. In Settings turn on **Global shortcuts**, check that **Copy finished files during a recording** is on, and choose the folder of your Rekordbox recordings. Set the file length to 15 seconds on one phone. Turn on **Send footage straight to this Mac** for the phone with little storage and note its free space. If you use OBS, turn on the connection, **Start and stop the OBS recording** and **Offer camera pictures**, then **Add scenes to OBS**.
+Play music with a clear beat. Set up Audacity as in the [quick start](quick-start.md#clean-sound) and press **Test Audacity**. In Settings turn on **Global shortcuts** and check that **Copy finished files during a recording** is on. Turn the camera off on one phone, with DenCam open. Set the file length to 15 seconds on one phone. Turn on **Send footage straight to this Mac** for the phone with little storage and note its free space. If you use OBS, turn on the connection, **Start and stop the OBS recording** and **Offer camera pictures**, then **Add scenes to OBS**.
 
 | # | Do | Pass when |
 | --- | --- | --- |
-| 6 | With Rekordbox in front, press the start shortcut | All tiles show REC; OBS records; Rekordbox keeps its focus after |
+| 6 | With another program in front, press the start shortcut | The phone that was off turns on; all tiles show REC; Studio says "Audacity records"; OBS records; the other program keeps its focus |
 | 7 | **Sync cue**, with all cameras seeing the laptop | All screens flash and beep together |
 | 8 | Wait 3 minutes | The 15-second files get verified while REC continues, with no dropped frames |
 | 8a | Look at the phone with little storage, then take it out of Wi-Fi reach for 3 minutes and bring it back | Free space stays level; its files collect while it is away and leave after it is back; REC never stops |
 | 9 | Lock the iPhone, and open it again. Start it again from its settings | "Interrupted", honestly; the others go on |
 | 10 | Force-stop DenCam on one Android phone, open it again | Finished files are there, the last one is marked, nothing records by itself |
-| 11 | Stop with the shortcut, confirm, wait for "verified" | OBS stopped too |
-| 12 | Save the Rekordbox recording and wait for **You can pack up**. Note how long it took. Open the newest file in `exports` in your editor | All angles in place; the flash is on the same frame, give or take one, in each |
-| 13 | `check-footage.sh` on the session, and play one file per phone with sound | No errors. Format, HDR and orientation are what you chose |
+| 11 | **Pause**, wait 5 minutes, name the next set, **Record set 2**, talk a little, record 3 minutes, **Stop all** | Audacity and OBS stop and start with the cameras |
+| 12 | Wait for **You can pack up**. Note how long it took. **Show files**, and import all files into your editor, one set above the other from the same point | One MP4 per camera and set and one WAV per set; the flash is on the same frame, give or take one, in each, and the WAV fits the phones' sound |
+| 13 | `check-footage.sh` on the folder of the event, and play one file per phone with sound across a one-minute mark | No errors. Format, HDR and orientation are what you chose |
 
 ## 3. Things that go wrong
 
@@ -52,9 +52,9 @@ Play music with a clear beat, and record it in Rekordbox. In Settings turn on **
 ## 4. Two hours, all cameras
 
 1. Phones on stands and power, gig formats, router at gig distance, music playing, OBS and copying during the recording as you want to use them at the gig. Note battery and heat.
-2. Record all for at least 120 minutes, with the master in Rekordbox. **Sync cue** at the start and just before the end.
+2. Record all for at least 120 minutes, with Audacity run by Studio. **Sync cue** at the start and just before the end.
 3. At 20 minutes: router off for **5 minutes**. At 50: quit Studio and open it again. At 80: laptop asleep for 2 minutes. At 100: one phone off power for the last 20 minutes.
-4. Stop all, copy everything and note the speed: it tells you how long to stay after a gig. Run `check-footage.sh`, line up, export.
+4. Stop all, copy everything and note the speed: it tells you how long to stay after a gig. Run `check-footage.sh`, wait for the finished files and import them.
 
 Pass when:
 
@@ -62,7 +62,7 @@ Pass when:
 - tiles went offline within about 12 seconds and came back with the true duration
 - nothing is missing between files, and at most 0.1 % of frames were dropped inside them
 - no phone reached "critical" heat, and batteries held while on power
-- both flashes line up in the editor. Note the error at the end
+- both flashes line up in the editor, and the clean sound fits at the start and the end. Note the error at the end
 
 If a phone dropped frames, run it again with copying during the recording off, or at 1080p30, before you judge the phone.
 

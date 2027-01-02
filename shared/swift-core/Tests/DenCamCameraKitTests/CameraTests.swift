@@ -79,6 +79,24 @@ final class CameraTests: XCTestCase {
         return (times, audio, try await asset.load(.duration).seconds, try await v.load(.naturalSize))
     }
 
+    /// When each tick of the simulated microphone begins, in seconds.
+    private func ticks(_ url: URL) async throws -> [Double] {
+        let asset = AVURLAsset(url: url), reader = try AVAssetReader(asset: asset), a = try await asset.loadTracks(withMediaType: .audio)[0]
+        let out = AVAssetReaderTrackOutput(track: a, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false])
+        reader.add(out)
+        XCTAssertTrue(reader.startReading())
+        var sound: [Int16] = []
+        while let s = out.copyNextSampleBuffer() {
+            guard let b = CMSampleBufferGetDataBuffer(s) else { continue }
+            var part = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(b) / 2)
+            _ = part.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(b, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
+            sound += part
+        }
+        var found: [Double] = [], last = -48_000
+        for (i, v) in sound.enumerated() where abs(Int(v)) > 3000 { if i - last > 9600 { found.append(Double(i) / 48_000) }; last = i }
+        return found
+    }
+
     func testPairingCodeIsReadFromACameraFrame() throws {
         let link = PairOffer(hosts: ["192.168.1.20", "10.0.0.5"], port: 47800, fingerprint: String(repeating: "ab", count: 32), token: String(repeating: "0f", count: 16), name: "Booth Mac").uri
         let filter = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data(link.utf8), "inputCorrectionLevel": "M"])!
@@ -153,6 +171,19 @@ final class CameraTests: XCTestCase {
                 XCTAssertEqual(Double(clips[i - 1].startPtsUs + clips[i - 1].durationMs * 1000), Double(c.startPtsUs), accuracy: 1000)
             }
         }
+        // One video out of the files this recorder really writes: every picture, and the sound of a tick every half second goes on across the cuts.
+        let joined = rig.dir.appendingPathComponent("joined.mp4")
+        let whole = try Joiner.join(clips.map { .init(url: URL(fileURLWithPath: rig.studio.transfers[$0.clipId]!.path!), startUs: $0.startPtsUs - clips[0].startPtsUs, durationUs: $0.durationMs * 1000) }, to: joined)
+        XCTAssertEqual(Int64(whole.frames), clips.reduce(0) { $0 + $1.frames })
+        let all = try await inspect(joined)
+        XCTAssertEqual(all.times.count, whole.frames)
+        for (a, b) in zip(all.times, all.times.dropFirst()) { XCTAssertEqual(b - a, 1 / 30, accuracy: 0.004) }
+        let ticks = try await ticks(joined)
+        print("ticks", ticks)
+        XCTAssertGreaterThanOrEqual(ticks.count, Int(all.duration / 0.5) - 1)
+        for (a, b) in zip(ticks, ticks.dropFirst()) { XCTAssertEqual(b - a, 0.5, accuracy: 0.03, "\(ticks)") }
+        XCTAssertEqual(ticks.last! - ticks[0], 0.5 * Double(ticks.count - 1), accuracy: 0.018, "the error does not add up")
+
         try await rig.until("receipts") { rig.phone.sessions[0].verified.count == clips.count }
         let deleted = await rig.studio.deleteVerified(camera, s.id)
         XCTAssertTrue(deleted.ok, deleted.message ?? "")
@@ -187,6 +218,32 @@ final class CameraTests: XCTestCase {
         let stop = await rig.studio.stop()
         XCTAssertNotEqual(stop?.cameras[0].stopMessage, "")
         XCTAssertEqual(stop?.active, false)
+    }
+
+    /// Pictures that come before the camera says it is open left the phone "not armed" until the app was opened again.
+    @MainActor func testArmingASlowCameraAlwaysEndsReady() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        rig.source.openingTakes = 0.4
+        rig.phone.update { $0.autoArm = false }
+        rig.phone.setVisible(true)
+        rig.phone.arm()
+        rig.phone.arm() // twice, as an impatient hand does
+        try await rig.until("ready", 10) { rig.phone.state == .ready }
+        rig.phone.disarm()
+        XCTAssertEqual(rig.phone.state, .notArmed)
+        rig.phone.arm()
+        try await Task.sleep(for: .milliseconds(150))
+        rig.phone.disarm() // while the camera is still starting
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(rig.phone.state, .notArmed)
+        XCTAssertFalse(rig.source.isRunning, "the camera stays off")
+        rig.phone.arm()
+        try await Task.sleep(for: .milliseconds(150))
+        rig.phone.disarm()
+        rig.phone.arm()
+        try await rig.until("ready again", 10) { rig.phone.state == .ready }
+        XCTAssertFalse(rig.phone.logLines.contains { $0.contains("Ignored transition") }, rig.phone.logLines.joined(separator: "\n"))
     }
 
     @MainActor func testCommandsAreIdempotentAndRefusalsAreClear() async throws {

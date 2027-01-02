@@ -175,9 +175,9 @@ final class EndToEndTests: XCTestCase {
 
         await rig.studio.stop()
         try await rig.until("everything verified after the stop", 60) { rig.studio.transferList.allSatisfy { $0.state == .verified } }
-        let e = await rig.studio.exportForEditors(s.id, master: nil)
+        let e = await rig.studio.writeEditFiles(try XCTUnwrap(s.event))
         let names = try FileManager.default.contentsOfDirectory(atPath: XCTUnwrap(e.folder).path).sorted()
-        XCTAssertEqual(names, ["final-cut-multicam.fcpxml", "premiere.xml", "resolve-timeline.fcpxml"])
+        XCTAssertEqual(names, ["DaVinci Resolve.fcpxml", "Final Cut Pro.fcpxml", "Premiere Pro.xml"])
         let report = await rig.studio.report(version: "t")
         XCTAssertTrue(report.contains("Sim 1: simulated log line"))
     }
@@ -212,21 +212,64 @@ final class EndToEndTests: XCTestCase {
         before = safe(other)
         try await rig.until("the other phone copies again", 20) { safe(other) > before }
 
-        await studio.stop()
+        await studio.stopAll()
         try await rig.until("says what is left", 5) { studio.packUp != nil }
-        try await rig.until("all here", 60) { studio.complete(studio.sessions[s.id]!) }
+        let event = try XCTUnwrap(s.event)
+        try await rig.until("all here", 60) { studio.complete(studio.events[event]!) }
         try await rig.until("phone is empty, also after a lost receipt", 40) { listed() == 0 }
         let clips = studio.sessions[s.id]!.cameras.first { $0.deviceId == small.deviceId }!.clips
         XCTAssertEqual(clips.map(\.seq), Array(1...clips.count)) // the timing of every file is still known
         try await rig.until("drive checked", 10) { studio.destinationStatus == .ready }
-        let prepared = await studio.finishOnce()
-        XCTAssertTrue(prepared)
+        while await studio.finishOnce() {}
         XCTAssertEqual(studio.packUp?.done, true)
-        XCTAssertTrue(studio.packUp?.text.contains("There is no DJ recording in them. Import it") == true, studio.packUp?.text ?? "")
-        let again = await studio.finishOnce()
-        XCTAssertFalse(again)
-        let exports = try studio.destination.resolve(s.folder, "exports"), folder = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: exports, includingPropertiesForKeys: nil).first)
-        XCTAssertTrue(try String(contentsOf: folder.appendingPathComponent("resolve-timeline.fcpxml"), encoding: .utf8).contains(String(format: "%06d.mp4", clips.count)))
+        XCTAssertTrue(studio.packUp?.text.contains("All footage is on the drive and checked") == true, studio.packUp?.text ?? "")
+        let top = try FileManager.default.contentsOfDirectory(atPath: studio.destination.resolve(studio.events[event]!.folder).path).sorted()
+        XCTAssertEqual(top, ["Edit files", "Original files", "Set 1 - Sim 1.mp4", "Set 1 - Sim 2.mp4"])
+        XCTAssertEqual(studio.sessions[s.id]!.made?.first { $0.deviceId == small.deviceId }?.clips.count, clips.count)
+    }
+
+    /// Two sets with a break and Audacity; one camera dies in the first set and goes on in it.
+    @MainActor func testAnEveningWithABreakAndACameraThatStartsAgain() async throws {
+        let rig = try await Rig()
+        defer { rig.close() }
+        let studio = rig.studio, fake = try AudacityTests.Fake(rig.dir)
+        (studio.settings.copyWhileRecording, studio.settings.soundSource) = (true, "audacity")
+        studio.audacity = AudacityLink(base: fake.base)
+        try await rig.startSim(3, "--segment", "2", "--clip-bytes", "1000000", "--fault", "3:interrupt")
+        for c in studio.cameras.prefix(2) { await studio.command(c, "DISARM") }
+        try await rig.until("off", 5) { studio.cameras.filter(\.armed).count == 1 }
+        await studio.wake(studio.cameras)
+        XCTAssertEqual(studio.cameras.filter { $0.recState == .ready }.count, 3)
+
+        let one = await studio.record("Hub", studio.cameras), weak = studio.cameras.first { $0.name == "Sim 3" }!
+        XCTAssertEqual(one.cameras.filter(\.started).count, 3)
+        try await rig.until("Audacity records", 10) { studio.sound == .recording }
+        try await rig.until("interrupted", 15) { weak.recState == .interrupted }
+        try await rig.until("alert", 5) { studio.alerts.has(weak.deviceId + "/state") }
+        let again = await studio.record("", [weak])
+        XCTAssertNotEqual(again.id, one.id)
+        XCTAssertEqual(again.set, 1)
+        XCTAssertGreaterThan(again.cameras[0].startOffsetMs ?? 0, 2000) // counted from the beginning of the set, not from its own
+        XCTAssertEqual(studio.expected.count, 3)
+        try await rig.until("no alert about the first attempt", 5) { !studio.alerts.has(weak.deviceId + "/state") || weak.recState == .interrupted }
+        await studio.stop()
+        XCTAssertNil(studio.activeSession)
+        XCTAssertEqual(studio.paused?.id, one.event)
+
+        let two = await studio.record("ignored during a break", Array(studio.cameras.prefix(2)), title: "Anna")
+        XCTAssertEqual(two.event, one.event)
+        XCTAssertEqual(two.set, 2)
+        try await rig.until("Audacity records again", 10) { studio.sound == .recording }
+        try await Task.sleep(for: .seconds(3))
+        await studio.stopAll()
+        let event = try XCTUnwrap(one.event)
+        try await rig.until("all here", 60) { studio.complete(studio.events[event]!) && studio.sound == .off }
+        while await studio.finishOnce() {}
+        let top = try FileManager.default.contentsOfDirectory(atPath: studio.destination.resolve(studio.events[event]!.folder).path).sorted()
+        XCTAssertEqual(top, ["Edit files", "Original files", "Set 1 - Audio.wav", "Set 1 - Sim 1.mp4", "Set 1 - Sim 2.mp4", "Set 1 - Sim 3.mp4", "Set 2 Anna - Audio.wav", "Set 2 Anna - Sim 1.mp4", "Set 2 Anna - Sim 2.mp4"], studio.logLines.joined(separator: "\n"))
+        let freed = await studio.freePhones(studio.events[event]!)
+        XCTAssertEqual(freed.components(separatedBy: "done").count, 4, freed)
+        try await rig.until("phones are empty", 10) { studio.cameras.allSatisfy { c in c.manifests.values.allSatisfy { $0["clips"].array.isEmpty } } }
     }
 
     @MainActor func testSavedSetupReturnsEveryCameraToItsOwnFormat() async throws {

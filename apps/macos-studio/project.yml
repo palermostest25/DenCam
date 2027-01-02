@@ -23,6 +23,8 @@ targets:
         com.apple.security.network.client: true
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.files.bookmarks.app-scope: true
+        # Audacity's remote control is a pair of pipes in /tmp, and its exports are handed over there.
+        com.apple.security.temporary-exception.files.absolute-path.read-write: [/private/tmp/, /tmp/]
     info:
       path: Generated/Info.plist
       properties:

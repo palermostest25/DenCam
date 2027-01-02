@@ -15,58 +15,98 @@ struct SessionsView: View {
                 guard await p.begin() == .OK, let u = p.url else { return }
                 await prompter.tell("Import", await studio.importFolder(u))
             } }
-            if studio.sessionList.isEmpty { Panel { Text("No sessions yet. Press Record all on the Cameras page.").foregroundStyle(Ink.muted) } }
-            ForEach(studio.sessionList) { SessionCard(session: $0) }
+            let events = studio.eventList.filter { !studio.sets($0).isEmpty }, old = studio.sessionList.filter { $0.event == nil }
+            if events.isEmpty, old.isEmpty { Panel { Text("No sessions yet. Press Record all on the Cameras page.").foregroundStyle(Ink.muted) } }
+            ForEach(events) { EventCard(event: $0) }
+            ForEach(old) { s in
+                Panel {
+                    Text(s.name).font(.headline)
+                    Text(s.started.formatted(date: .complete, time: .shortened)).foregroundStyle(Ink.muted)
+                    ForEach(s.cameras) { CameraRow(session: s, c: $0) }
+                    HStack {
+                        Button("Make one file per camera") { studio.adopt(s.id) }.disabled(studio.recordingNow)
+                        Button("Show in Finder") { Task { await studio.reveal(s.folder, prompter) } }
+                    }
+                }
+            }
         }.navigationTitle("Sessions")
     }
 }
 
-private struct SessionCard: View {
-    let session: SessionRecord
+extension Studio {
+    func reveal(_ folder: String, _ prompter: Prompter) async {
+        if let u = try? destination.resolve(folder), FileManager.default.fileExists(atPath: u.path) { NSWorkspace.shared.open(u) }
+        else { await prompter.tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected.") }
+    }
+}
+
+private struct EventCard: View {
+    let event: EventRecord
     @Environment(Studio.self) private var studio
     @Environment(Prompter.self) private var prompter
     @State private var working = false
 
     var body: some View {
+        let sets = studio.sets(event), live = sets.contains(where: \.active)
         Panel {
-            Text(session.name).font(.headline)
-            Text(session.started.formatted(date: .complete, time: .shortened) + (session.active ? ", recording now" : "")).foregroundStyle(Ink.muted)
-            ForEach(session.cameras) { c in row(c) }
-            Text(session.masterAudio.map { "Master audio: \($0)" } ?? "Master audio: not imported. Record your set in Rekordbox, then import the file here, or choose the folder of your recordings in Settings.").foregroundStyle(Ink.muted)
-            if let note = session.finishNote, !session.active { Text(note).foregroundStyle(Ink.ok) }
+            Text(event.name).font(.headline)
+            Text(event.started.formatted(date: .complete, time: .shortened) + (live ? ", recording now" : event.closed == nil ? ", on a break" : "")).foregroundStyle(Ink.muted)
+            ForEach(sets) { g in
+                Divider()
+                HStack { Text(studio.title(g)).fontWeight(.semibold); Text(g.first.started.formatted(date: .omitted, time: .shortened)).foregroundStyle(Ink.muted) }
+                ForEach(g.sessions) { s in ForEach(s.cameras.filter { $0.started || !$0.clips.isEmpty || g.sessions.count == 1 }) { CameraRow(session: s, c: $0) } }
+                let files = g.sessions.flatMap { ($0.made ?? []) + ($0.sounds ?? []).compactMap(\.made) }.map(\.file)
+                if !files.isEmpty { Text(files.joined(separator: "\n")).font(.callout.monospaced()).foregroundStyle(Ink.ok).textSelection(.enabled) }
+            }
+            Divider()
+            if !live { Text(studio.status(event)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("EventStatus") }
+            if let m = studio.making { Text(m + "…").foregroundStyle(Ink.warn) }
             HStack {
-                Button("Import DJ recording") { Task {
+                Button("Show in Finder") { Task { await studio.reveal(event.folder, prompter) } }.accessibilityIdentifier("ShowEvent")
+                Button("Add sound recording") { Task {
                     let p = NSOpenPanel()
                     p.allowedContentTypes = [.wav, .aiff, .mp3, .mpeg4Audio] + (UTType("org.xiph.flac").map { [$0] } ?? [])
                     guard await p.begin() == .OK, let u = p.url else { return }
-                    await work("DJ recording") { await MasterAudio.importFile(studio, session.id, u) }
-                } }
-                Button("Line up angles") { Task { await work("Audio alignment") { await MasterAudio.align(studio, session.id) } } }
-                Button("Export for editing") { Task {
                     working = true
-                    if session.masterAudio != nil, !session.cameras.contains(where: { $0.audioOffsetMs != nil }) { _ = await MasterAudio.align(studio, session.id) }
-                    let r = await MasterAudio.export(studio, session.id)
+                    let r = await studio.addSound(u, to: event)
+                    working = false
+                    await prompter.tell("Sound recording", r)
+                } }.help("For a recording from any program. Studio finds the sets it belongs to by ear and cuts it for each.")
+                Button("Edit files") { Task {
+                    working = true
+                    let r = await studio.writeEditFiles(event.id)
                     working = false
                     if let folder = r.folder {
-                        if await prompter.ask("Export for editing", r.message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.", action: "Show in Finder", cancel: "Close") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-                    } else { await prompter.tell("Export for editing", r.message) }
+                        if await prompter.ask("Files for your editor", r.message + "\n\nDaVinci Resolve: File > Import > Timeline.\nFinal Cut Pro: File > Import > XML.\nPremiere Pro: File > Import.", action: "Show in Finder", cancel: "Close") { NSWorkspace.shared.open(folder) }
+                    } else { await prompter.tell("Files for your editor", r.message) }
                 } }.accessibilityIdentifier("ExportForEditing")
-                Button("Show in Finder") { Task {
-                    if let u = try? studio.destination.resolve(session.folder), FileManager.default.fileExists(atPath: u.path) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
-                    else { await prompter.tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected.") }
-                } }
+                Menu("More") {
+                    Button("Free up the phones") { Task {
+                        guard await prompter.ask("Delete this footage from the phones?", "Only what is verified on your drive is deleted. Make sure the drive is safe first: after this its copy is the only one.", action: "Delete from phones", destructive: true) else { return }
+                        await prompter.tell("Free up the phones", await studio.freePhones(event))
+                    } }
+                    Button("Make the finished files again") { Task {
+                        guard await prompter.ask("Make the finished files again?", "Uses the names and options from Settings and the offsets entered here. The old files stay; delete them yourself when you do not need them.", action: "Make them again") else { return }
+                        studio.makeAgain(event)
+                    } }.disabled(!studio.canMakeAgain(event))
+                    if event.closed != nil, studio.openEvent == nil { Button("Go on with this event") { studio.reopen(event) } }
+                }.fixedSize()
                 if working { ProgressView().controlSize(.small) }
-            }.disabled(working)
+            }.disabled(working || live)
         }
     }
+}
 
-    private func work(_ title: String, _ job: () async -> String) async { working = true; let r = await job(); working = false; await prompter.tell(title, r) }
+private struct CameraRow: View {
+    let session: SessionRecord, c: SessionCamera
+    @Environment(Studio.self) private var studio
+    @Environment(Prompter.self) private var prompter
 
-    @ViewBuilder private func row(_ c: SessionCamera) -> some View {
+    var body: some View {
         let mine = studio.transferList.filter { $0.sessionId == session.id && $0.deviceId == c.deviceId }, safe = mine.filter { $0.state == .verified }.count, state = c.manifest?["state"].string
         VStack(alignment: .leading, spacing: 4) {
             Text("\(c.name): \(Readable.clock(mine.reduce(0) { $0 + Double($1.clip.durationMs) })), \(safe) of \(mine.count) segments verified"
-                 + (c.startOffsetMs.map { String(format: ", first frame %+.0f ms ±%.0f", $0, c.clockUncertaintyMs ?? 0) } ?? "") + (c.audioOffsetMs.map { String(format: ", %.3f s into the master", $0 / 1000) } ?? ""))
+                 + (c.startOffsetMs.map { String(format: ", first picture %+.0f ms ±%.0f", $0, c.clockUncertaintyMs ?? 0) } ?? "") + (c.heardOffsetMs != nil ? ", lined up by ear" : ""))
             if !c.started { Text("Did not record. \(c.startMessage)").foregroundStyle(Ink.warn) }
             if state == "INTERRUPTED" { Text("Interrupted. \(c.stopMessage) The listed segments are complete.").foregroundStyle(Ink.warn) }
             if c.started, !c.stopConfirmed, !session.active, state != "COMPLETE" { Text("Stop was never confirmed by this phone.").foregroundStyle(Ink.warn) }
@@ -154,7 +194,10 @@ struct SettingsView: View {
             Panel {
                 Text("Recording").font(.headline)
                 Stepper("Planned length: \(studio.settings.plannedMinutes) minutes", value: $studio.settings.plannedMinutes, in: 5...720, step: 5)
-                Text("Used to check that every phone has enough storage before you start.").foregroundStyle(Ink.muted)
+                Text("Used to check that every phone has enough storage before you start. Counted for each set.").foregroundStyle(Ink.muted)
+                Toggle("Turn the cameras on by themselves when I press Record all", isOn: $studio.settings.armAutomatically).accessibilityIdentifier("ArmAutomatically")
+                Toggle("Ask before a pause", isOn: $studio.settings.askBeforePause).accessibilityIdentifier("AskBeforePause")
+                Picker("Cameras next to each other", selection: $studio.settings.tileColumns) { Text("Automatic").tag(0); ForEach(1...4, id: \.self) { Text("\($0)").tag($0) } }.frame(maxWidth: 320)
                 Toggle("Short tone with the sync cue, played by the phones", isOn: $studio.settings.cueSound)
                 Toggle("Global shortcuts", isOn: Binding(get: { studio.settings.shortcuts }, set: { on in
                     if model.hotkeys.set(on) { studio.settings.shortcuts = on } else { studio.settings.shortcuts = false; Task { await prompter.tell("Shortcuts are taken", "Another app already uses one of these combinations.") } }
@@ -181,24 +224,68 @@ struct SettingsView: View {
                 }
                 Button("Choose footage folder") { Task { await studio.pickDestination(prompter) } }
             }
-            Panel {
-                Text("After a recording").font(.headline)
-                Toggle("Prepare everything for editing by itself", isOn: $studio.settings.finishAutomatically).accessibilityIdentifier("FinishAutomatically")
-                Text("Once all footage is on the drive, Studio lines the DJ recording up, cuts it to the footage and writes the files for DaVinci Resolve, Final Cut Pro and Premiere Pro. Then it tells you that you can pack up.").foregroundStyle(Ink.muted)
-                Text(studio.settings.djFolder.isEmpty ? "Folder of your DJ recordings: not chosen. Choose the one Rekordbox records into, and the right recording is found by its time." : "Folder of your DJ recordings: \(studio.settings.djFolder)").foregroundStyle(Ink.muted).textSelection(.enabled)
-                HStack {
-                    Button("Choose DJ folder") { Task {
-                        let p = NSOpenPanel()
-                        (p.canChooseDirectories, p.canChooseFiles, p.prompt) = (true, false, "Look here")
-                        if await p.begin() == .OK, let u = p.url { studio.chooseDjFolder(u) }
-                    } }.accessibilityIdentifier("ChooseDjFolder")
-                    if !studio.settings.djFolder.isEmpty { Button("Do not look for it") { studio.chooseDjFolder(nil) } }
-                }
-            }
+            SoundPanel()
+            FilesPanel()
             ObsPanel()
             UpdatePanel()
         }
         .navigationTitle("Settings")
+    }
+}
+
+private struct SoundPanel: View {
+    @Environment(Studio.self) private var studio
+    @Environment(Prompter.self) private var prompter
+    @State private var testing = false
+
+    var body: some View {
+        @Bindable var studio = studio
+        Panel {
+            Text("Clean sound").font(.headline)
+            Picker("Comes from", selection: $studio.settings.soundSource) { Text("The phones only").tag("off"); Text("Audacity 3, run by Studio").tag("audacity"); Text("A folder with recordings").tag("folder") }.frame(maxWidth: 380).accessibilityIdentifier("SoundSource")
+            switch studio.settings.soundSource {
+            case "audacity":
+                Text("Studio starts and stops Audacity with the cameras, fetches each set, lines it up by ear and cuts it to the same length as the videos. Once: in Audacity 3, open Preferences > Modules, set mod-script-pipe to Enabled and restart Audacity. Audacity 4 cannot be run by other programs; use a folder with it, or install Audacity 3.7 next to it.").foregroundStyle(Ink.muted)
+                Picker("During a break", selection: $studio.settings.soundThroughBreaks) { Text("Pause Audacity too").tag(false); Text("Keep Audacity recording").tag(true) }.frame(maxWidth: 380)
+                HStack {
+                    Button("Test Audacity") { Task { testing = true; let r = await studio.testSound(); testing = false; await prompter.tell(r.ok ? "Audacity is ready" : "Audacity is not ready", r.text) } }.disabled(testing || studio.recordingNow).accessibilityIdentifier("TestAudacity")
+                    Link("Audacity 3.7", destination: URL(string: "https://github.com/audacity/audacity/releases/tag/Audacity-3.7.9")!)
+                    if testing { ProgressView().controlSize(.small) }
+                }
+            case "folder":
+                Text("Record with any program, for example Audacity 4 or Rekordbox: one recording for the whole evening, or one for each set. Save or export it into this folder, also days later. Studio finds the right one by ear, lines it up and cuts it for each set.").foregroundStyle(Ink.muted)
+                Text(studio.settings.djFolder.isEmpty ? "No folder chosen yet." : studio.settings.djFolder).foregroundStyle(studio.settings.djFolder.isEmpty ? Ink.warn : Ink.muted).textSelection(.enabled)
+                Button("Choose folder") { Task {
+                    let p = NSOpenPanel()
+                    (p.canChooseDirectories, p.canChooseFiles, p.prompt) = (true, false, "Look here")
+                    if await p.begin() == .OK, let u = p.url { studio.chooseDjFolder(u) }
+                } }.accessibilityIdentifier("ChooseDjFolder")
+            default: Text("Only the sound of the phones is used.").foregroundStyle(Ink.muted)
+            }
+            Text("The phones always record their own sound too, so there is a second copy, and everything you say between songs.").foregroundStyle(Ink.muted)
+        }
+    }
+}
+
+private struct FilesPanel: View {
+    @Environment(Studio.self) private var studio
+    var body: some View {
+        @Bindable var studio = studio
+        let s = studio.settings, set = "\(s.setWord.isEmpty ? "Set" : s.setWord) 1", names = ["Decks", "Front"].map { FileNames.file(s.namePattern, event: s.lastSessionName.isEmpty ? "Session" : s.lastSessionName, set: set, camera: $0, at: Date()) + ".mp4" }
+        Panel {
+            Text("Finished files").font(.headline)
+            Toggle("Prepare everything for editing by itself", isOn: $studio.settings.finishAutomatically).accessibilityIdentifier("FinishAutomatically")
+            Toggle("One file per camera and set", isOn: $studio.settings.joinFiles).accessibilityIdentifier("JoinFiles")
+            Text("The parts a phone records are joined without changing a single picture. All files of a set begin at the same moment and lie in one folder, ready to import.").foregroundStyle(Ink.muted)
+            if s.joinFiles {
+                Toggle("Keep the original parts too", isOn: $studio.settings.keepPieces)
+                Text(s.keepPieces ? "They take the same space on the drive once more." : "Each part is deleted from the drive after the finished file was read back and checked.").foregroundStyle(Ink.muted)
+            }
+            LabeledContent("File names") { TextField("File names", text: $studio.settings.namePattern).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 260).accessibilityIdentifier("NamePattern") }
+            LabeledContent("Word for a set") { TextField("Word for a set", text: $studio.settings.setWord).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120) }
+            Text("Possible: \(FileNames.tokens)\nNow: \(names.joined(separator: ", "))").foregroundStyle(Ink.muted).textSelection(.enabled)
+            Toggle("Timelines for DaVinci Resolve, Final Cut Pro and Premiere Pro", isOn: $studio.settings.editFiles)
+        }
     }
 }
 

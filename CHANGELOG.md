@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0
+
+One evening, several sets, one folder to import. **Still tested with simulated and synthetic cameras only**; Audacity ran for real. Update Studio **and the phones**.
+
+- **Fixed: a phone could stay "not armed"** although its picture was there, so **Record all** was grey until you left the app and came back. It happened when the camera delivered its first picture very quickly, on iPhone and Android.
+- **Record all turns the cameras on.** Every phone that has DenCam open is armed first. For the others Studio says what to do.
+- **One MP4 per camera and set, in one folder,** ready to import: `Set 1 - Decks.mp4`, `Set 1 - Front.mp4`, `Set 1 - Audio.wav`. All files of a set begin at the same moment. They are joined without changing a picture, read back and checked. The original parts stay in `Original files`, unless you turn that off.
+- **Pause between sets:** press **Pause**, get changed, press **Record set 2**. Copying goes on in the break. **Stop all** or **Finish** ends the evening.
+- **Audacity:** Studio starts and stops Audacity 3 with the cameras, fetches each set, lines it up with what the phones heard, and cuts it to the length of the videos. Audacity 4 cannot be controlled; record with it, or with anything else, into a folder, and Studio finds the sets by ear.
+- **Phones still record their own sound,** in every video. Studio also compares it to place the cameras more exactly than their clocks can.
+- **Your way:** file names, the word for a set, what Audacity does in a break, keeping the parts, timelines or not, number of cameras next to each other, asking before a pause, arming by itself, and names for single sets.
+- **Make the finished files again** with other names or offsets, and **Free up the phones** deletes what is verified from all of them at once.
+- Studio keeps the computer awake while it records, copies or makes files.
+- Fixed: two quick changes to a camera could open it twice at the same time, and a camera turned off while it was starting could stay on.
+
+Recordings from older versions stay where they are; **Make one file per camera** in Sessions joins them too.
+
 ## 1.3.0
 
 Smooth pictures in Studio, and the whole camera in your hands from the laptop. **Still tested with simulated and synthetic cameras only.**

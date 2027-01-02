@@ -52,6 +52,9 @@ public abstract partial class ListPage : Page, IRefresh
 public sealed partial class SessionsPage : ListPage
 {
     readonly StackPanel list = new() { Spacing = 12 };
+    /// <summary>What changes while a card stays as it is, so that a number being typed is not lost.</summary>
+    readonly List<Action> live = [];
+    readonly HashSet<string> working = [];
     string key = "";
 
     public SessionsPage() : base("Sessions")
@@ -69,63 +72,152 @@ public sealed partial class SessionsPage : ListPage
 
     public override void Refresh()
     {
-        var sessions = Core.Sessions.All;
-        var transfers = Core.Transfers;
-        var now = string.Join('|', sessions.Select(s => $"{s.Id}{s.Active}{s.MasterAudio}{s.FinishNote}{s.Cameras.Count}{s.Cameras.Sum(c => c.ManualOffsetMs + (c.AudioOffsetMs ?? 0))}{transfers.Count(t => t.SessionId == s.Id)}{transfers.Count(t => t.SessionId == s.Id && t.State == TransferState.Verified)}"));
-        if (now == key && list.Children.Count > 0) return;
-        key = now;
-        list.Children.Clear();
-        if (sessions.Count == 0) list.Children.Add(Panel(Text("No sessions yet. Press Record all on the Cameras page.", "Muted")));
-        foreach (var s in sessions) list.Children.Add(Card(s, [.. transfers.Where(t => t.SessionId == s.Id)]));
+        var events = Core.Events.Select(e => (Event: e, Sets: Core.Sets(e))).Where(e => e.Sets.Count > 0).ToList();
+        var old = Core.Sessions.All.Where(s => s.Event == null).ToList();
+        static string Of(SessionRecord s) => $"{s.Id}{s.Active}{s.Title}" + string.Concat(s.Cameras.Select(c => $"{c.DeviceId}{c.Started}{c.StopConfirmed}{c.StopMessage}{c.Manifest.Str("state")}{Core.Find(c.DeviceId)?.Connected}{c.Clips.Count > 0}"));
+        var now = string.Join('|', events.Select(e => $"{e.Event.Id}{e.Event.Closed}" + string.Concat(e.Sets.SelectMany(g => g.Sessions).Select(Of)))) + "||" + string.Join('|', old.Select(Of)) + Core.RecordingNow + (Core.OpenEvent == null) + Core.Settings.SetWord;
+        if (now != key || list.Children.Count == 0)
+        {
+            key = now;
+            live.Clear();
+            list.Children.Clear();
+            if (events.Count + old.Count == 0) list.Children.Add(Panel(Text("No sessions yet. Press Record all on the Cameras page.", "Muted")));
+            foreach (var (e, _) in events) list.Children.Add(Card(e));
+            foreach (var s in old)
+            {
+                var adopt = Button("Make one file per camera", () => { Core.Adopt(s); return Task.CompletedTask; });
+                live.Add(() => adopt.IsEnabled = !Core.RecordingNow && adopt.Tag == null);
+                var rows = new StackPanel { Spacing = 8 };
+                foreach (var c in s.Cameras) rows.Children.Add(CameraRow(s, c));
+                list.Children.Add(Panel(Text(s.Name, bold: true), Text($"{s.Started.LocalDateTime:f}", "Muted"), rows, Row(adopt, Button("Show in Explorer", () => Ui.ShowFolder(s.Folder)))));
+            }
+        }
+        foreach (var l in live) l();
     }
 
-    static Border Card(SessionRecord s, List<Transfer> transfers)
+    static Border Line() => new() { Height = 1, Background = App.Brush("Line") };
+
+    Border Card(EventRecord e)
     {
-        var rows = new StackPanel { Spacing = 8 };
-        foreach (var c in s.Cameras)
+        var sets = Core.Sets(e);
+        var running = sets.Any(g => g.Active);
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(Text(e.Name, bold: true));
+        body.Children.Add(Text($"{e.Started.LocalDateTime:f}{(running ? ", recording now" : e.Closed == null ? ", on a break" : "")}", "Muted"));
+        foreach (var g in sets)
         {
-            var mine = transfers.Where(t => t.DeviceId == c.DeviceId).ToList();
-            var safe = mine.Count(t => t.State == TransferState.Verified);
-            var state = c.Manifest.Str("state");
-            var line = $"{c.Name}: {Ui.Clock(mine.Sum(t => t.Clip.DurationMs))}, {safe} of {mine.Count} segments verified";
-            if (c.StartOffsetMs is { } o) line += $", first frame {o:+0;-0;0} ms ±{c.ClockUncertaintyMs:0}";
-            if (c.AudioOffsetMs is { } a) line += $", {a / 1000:0.000} s into the master";
-            rows.Children.Add(Text(line));
-            if (!c.Started) rows.Children.Add(Text($"   Did not record. {c.StartMessage}", "Warn"));
-            if (state == "INTERRUPTED") rows.Children.Add(Text($"   Interrupted. {c.StopMessage} The listed segments are complete.", "Warn"));
-            if (c.Started && !c.StopConfirmed && !s.Active && state != "COMPLETE") rows.Children.Add(Text("   Stop was never confirmed by this phone.", "Warn"));
-            var offset = new NumberBox { Value = c.ManualOffsetMs, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, SmallChange = 1, Width = 130 };
-            AutomationProperties.SetName(offset, $"Manual offset for {c.Name} in milliseconds");
-            offset.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) { c.ManualOffsetMs = e.NewValue; Core.Sessions.Save(s); Core.WriteSessionFile(s); } };
-            var tools = Row(Text("   Manual offset (ms)", "Muted"), offset);
-            if (Core.Find(c.DeviceId) is { Connected: true } camera && safe > 0 && !s.Active)
-                tools.Children.Add(Button("Delete verified from phone", async () =>
-                {
-                    if (!await Ui.Confirm($"Delete {safe} verified segments from {c.Name}?", "Make sure your drive is safe first. After this the copy on the drive is the only one.", "Delete from phone")) return;
-                    var r = await Core.DeleteVerifiedAsync(camera, s);
-                    if (!r.Ok) await Ui.Tell("Nothing was deleted", r.Message ?? "The phone refused");
-                }));
-            rows.Children.Add(tools);
+            body.Children.Add(Line());
+            body.Children.Add(Row(Text(Core.Title(g), bold: true), Text($"{g.First.Started.LocalDateTime:t}", "Muted")));
+            foreach (var s in g.Sessions) foreach (var c in s.Cameras.Where(c => c.Started || c.Clips.Count > 0 || g.Sessions.Count == 1)) body.Children.Add(CameraRow(s, c));
+            var files = Text("", "Ok");
+            (files.FontFamily, files.IsTextSelectionEnabled) = (new("Consolas"), true);
+            live.Add(() =>
+            {
+                var text = string.Join("\n", g.Sessions.SelectMany(s => (s.Made ?? []).Concat((s.Sounds ?? []).Select(x => x.Made).OfType<MadeFile>())).Select(m => m.File));
+                if (files.Text != text) files.Text = text;
+                files.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible;
+            });
+            body.Children.Add(files);
         }
-        var folder = Core.Destination.Current == null ? null : Core.Destination.Resolve(s.Folder);
-        var actions = Row(
-            Button("Import DJ recording", async () =>
+        body.Children.Add(Line());
+        TextBlock status = Text("", "Muted"), making = Text("", "Warn");
+        AutomationProperties.SetAutomationId(status, "EventStatus");
+        var busy = new ProgressRing { Width = 20, Height = 20 };
+        List<Button> buttons = [];
+        async Task Work(Func<Task> work) { working.Add(e.Id); foreach (var l in live) l(); try { await work(); } finally { working.Remove(e.Id); } }
+        Button Add(string text, Func<Task> action, string? id = null) { var b = Button(text, action, id); buttons.Add(b); return b; }
+        var show = Add("Show in Explorer", () => Ui.ShowFolder(e.Folder), "ShowEvent");
+        var sound = Add("Add sound recording", async () =>
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(App.Window.AppWindow.Id);
+            foreach (var x in SoundFile.Extensions) picker.FileTypeFilter.Add(x);
+            if (await picker.PickSingleFileAsync() is not { } f) return;
+            string? r = null;
+            await Work(async () => r = await Core.AddSoundAsync(f.Path, e));
+            await Ui.Tell("Sound recording", r ?? "");
+        });
+        ToolTipService.SetToolTip(sound, "For a recording from any program. Studio finds the sets it belongs to by ear and cuts it for each.");
+        var edit = Add("Edit files", async () =>
+        {
+            (string Message, string? Folder) r = default;
+            await Work(async () => r = await Core.WriteEditFilesAsync(e));
+            if (r.Folder is not { } folder) await Ui.Tell("Files for your editor", r.Message ?? "");
+            else if (await Ui.Confirm("Files for your editor", r.Message + "\n\nDaVinci Resolve: File > Import > Timeline.\nFinal Cut Pro: File > Import > XML.\nPremiere Pro: File > Import.", "Show in Explorer", "Close")) Reveal(folder);
+        }, "ExportForEditing");
+        var more = new DropDownButton { Content = "More" };
+        AutomationProperties.SetAutomationId(more, "More");
+        var menu = new MenuFlyout();
+        menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear();
+            void Item(string text, Func<Task> work, bool on = true) { var i = new MenuFlyoutItem { Text = text, IsEnabled = on }; i.Click += async (_, _) => await work(); menu.Items.Add(i); }
+            Item("Free up the phones", async () =>
             {
-                var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(App.Window.AppWindow.Id);
-                foreach (var e in DenCam.Core.Studio.AudioExtensions) picker.FileTypeFilter.Add(e);
-                if (await picker.PickSingleFileAsync() is { } f) await Ui.Tell("DJ recording", await Core.Audio!.ImportAsync(s, f.Path));
-            }),
-            Button("Line up angles", async () => await Ui.Tell("Audio alignment", await Core.Audio!.AlignAsync(s))),
-            Button("Export for editing", async () =>
+                if (!await Ui.Confirm("Delete this footage from the phones?", "Only what is verified on your drive is deleted. Make sure the drive is safe first: after this its copy is the only one.", "Delete from phones")) return;
+                await Ui.Tell("Free up the phones", await Core.FreePhonesAsync(e));
+            });
+            Item("Make the finished files again", async () =>
             {
-                if (s.MasterAudio != null && s.Cameras.All(c => c.AudioOffsetMs == null)) await Core.Audio!.AlignAsync(s);
-                var r = await Task.Run(() => Core.PrepareAsync(s));
-                if (r.Folder == null) await Ui.Tell("Export for editing", r.Message);
-                else if (await Ui.Confirm("Export for editing", r.Message + "\n\nDaVinci Resolve: File > Import > Timeline, resolve-timeline.fcpxml.\nFinal Cut Pro: File > Import > XML, final-cut-multicam.fcpxml.\nPremiere Pro: File > Import, premiere.xml.", "Show in Explorer", "Close")) Reveal(r.Folder);
-            }, "ExportForEditing"),
-            Button("Show in Explorer", async () => { if (folder != null && Directory.Exists(folder)) Reveal(folder); else await Ui.Tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected."); }));
-        return Panel(Text(s.Name, bold: true), Text($"{s.Started.LocalDateTime:f}{(s.Active ? ", recording now" : "")}", "Muted"), rows,
-            Text(s.MasterAudio == null ? "Master audio: not imported. Record your set in Rekordbox, then import the file here, or choose the folder of your recordings in Settings." : $"Master audio: {s.MasterAudio}", "Muted"), Text(s.Active ? "" : s.FinishNote ?? "", "Ok"), actions);
+                if (await Ui.Confirm("Make the finished files again?", "Uses the names and options from Settings and the offsets entered here. The old files stay; delete them yourself when you do not need them.", "Make them again")) Core.MakeAgain(e);
+            }, Core.CanMakeAgain(e));
+            if (e.Closed != null && Core.OpenEvent == null) Item("Go on with this event", () => { Core.Reopen(e); return Task.CompletedTask; });
+        };
+        more.Flyout = menu;
+        live.Add(() =>
+        {
+            var text = running ? "" : Core.Status(e);
+            if (status.Text != text) status.Text = text;
+            status.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+            making.Text = Core.Making is { } m ? m + "…" : "";
+            making.Visibility = making.Text == "" ? Visibility.Collapsed : Visibility.Visible;
+            var free = !running && !working.Contains(e.Id);
+            foreach (var b in buttons) b.IsEnabled = free && b.Tag == null;
+            more.IsEnabled = free;
+            busy.IsActive = working.Contains(e.Id);
+        });
+        body.Children.Add(status);
+        body.Children.Add(making);
+        body.Children.Add(Row(show, sound, edit, more, busy));
+        return Panel(body);
+    }
+
+    StackPanel CameraRow(SessionRecord s, SessionCamera c)
+    {
+        var rows = new StackPanel { Spacing = 6 };
+        var line = Text("");
+        Button? delete = null;
+        List<Transfer> Mine() => [.. Core.Transfers.Where(t => t.SessionId == s.Id && t.DeviceId == c.DeviceId)];
+        rows.Children.Add(line);
+        if (!c.Started) rows.Children.Add(Text($"Did not record. {c.StartMessage}", "Warn"));
+        var state = c.Manifest.Str("state");
+        if (state == "INTERRUPTED") rows.Children.Add(Text($"Interrupted. {c.StopMessage} The listed segments are complete.", "Warn"));
+        if (c.Started && !c.StopConfirmed && !s.Active && state != "COMPLETE") rows.Children.Add(Text("Stop was never confirmed by this phone.", "Warn"));
+        var offset = new NumberBox { Value = c.ManualOffsetMs, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, SmallChange = 1, Width = 130 };
+        AutomationProperties.SetName(offset, $"Manual offset for {c.Name} in milliseconds");
+        offset.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) { c.ManualOffsetMs = e.NewValue; Core.Sessions.Save(s); Core.WriteSessionFile(s); } };
+        var tools = Row(Text("Manual offset (ms)", "Muted"), offset);
+        if (Core.Find(c.DeviceId) is { Connected: true } camera && !s.Active)
+        {
+            delete = Button("Delete verified from phone", async () =>
+            {
+                if (!await Ui.Confirm($"Delete {Mine().Count(t => t.State == TransferState.Verified)} verified segments from {c.Name}?", "Make sure your drive is safe first. After this the copy on the drive is the only one.", "Delete from phone")) return;
+                var r = await Core.DeleteVerifiedAsync(camera, s);
+                if (!r.Ok) await Ui.Tell("Nothing was deleted", r.Message ?? "The phone refused");
+            });
+            tools.Children.Add(delete);
+        }
+        rows.Children.Add(tools);
+        live.Add(() =>
+        {
+            var mine = Mine();
+            var safe = mine.Count(t => t.State == TransferState.Verified);
+            var text = $"{c.Name}: {Ui.Clock(mine.Sum(t => t.Clip.DurationMs))}, {safe} of {mine.Count} segments verified";
+            if (c.StartOffsetMs is { } o) text += $", first picture {o:+0;-0;0} ms ±{c.ClockUncertaintyMs ?? 0:0}";
+            if (c.HeardOffsetMs != null) text += ", lined up by ear";
+            if (line.Text != text) line.Text = text;
+            if (delete != null) delete.Visibility = safe > 0 ? Visibility.Visible : Visibility.Collapsed;
+        });
+        return rows;
     }
 }
 
@@ -231,14 +323,19 @@ public sealed partial class SettingsPage : ListPage
         Body.Children.Add(Panel(Text("Studio", bold: true), name, Text($"Studio ID {Protocol.ShortFingerprint(Core.Identity.Fingerprint)}", "Muted"),
             Number("Network port (applies after restart)", s.Port, 1024, 65535, v => s.Port = v), Text($"In use now: {Core.Port}. Phones that lose the port find it again through discovery or by pairing.", "Muted")));
         Body.Children.Add(Panel(Text("Recording", bold: true), Number("Planned length in minutes", s.PlannedMinutes, 5, 720, v => s.PlannedMinutes = v),
-            Text("Used to check that every phone has enough storage before you start.", "Muted"), Toggle("Short tone with the sync cue, played by the phones", s.CueSound, v => s.CueSound = v), shortcuts, Text(Hotkeys.Help, "Muted")));
+            Text("Used to check that every phone has enough storage before you start. Counted for each set.", "Muted"),
+            Named(Toggle("Turn the cameras on by themselves when I press Record all", s.ArmAutomatically, v => s.ArmAutomatically = v), "ArmAutomatically"),
+            Named(Toggle("Ask before a pause", s.AskBeforePause, v => s.AskBeforePause = v), "AskBeforePause"),
+            Choice("Cameras next to each other", [("Automatic", 0), ("1", 1), ("2", 2), ("3", 3), ("4", 4)], s.TileColumns, v => { s.TileColumns = v; Save(); }),
+            Toggle("Short tone with the sync cue, played by the phones", s.CueSound, v => s.CueSound = v), shortcuts, Text(Hotkeys.Help, "Muted")));
         Body.Children.Add(Panel(Text("Alerts", bold: true), Toggle("Sound for critical alerts", s.AlertSound, v => s.AlertSound = v), Toggle("No Windows notifications for warnings", s.MuteWarnings, v => s.MuteWarnings = v),
             Number("Battery warning below (%)", s.BatteryWarning, 10, 80, v => s.BatteryWarning = v), Number("Battery critical below (%)", s.BatteryCritical, 5, 50, v => s.BatteryCritical = v),
             Number("Storage warning when fewer minutes are left beyond the planned length", s.StorageMargin, 5, 120, v => s.StorageMargin = v), Text("Critical problems always show in the window and as a notification.", "Muted")));
         Body.Children.Add(Panel(Text("Copying", bold: true), Toggle("Copy footage automatically after a session", s.AutoTransfer, v => s.AutoTransfer = v),
             Number("Phones copying at the same time", s.ParallelTransfers, 1, 4, v => s.ParallelTransfers = v), Button("Choose footage folder", async () => { await Ui.ChooseDestination(); })));
         CopyDuring(s, Save);
-        AfterRecording(s, Save, Toggle);
+        SoundPanel(s, Save);
+        FilesPanel(s, Save, Toggle);
         ObsPanel(s, Save, Toggle);
         UpdatePanel(s, Toggle("Check when this page opens", s.CheckForUpdates, v => s.CheckForUpdates = v));
     }
@@ -255,26 +352,72 @@ public sealed partial class SettingsPage : ListPage
         Body.Children.Add(Panel(on, limit, Text("The recording comes first: a phone stops copying when it is hot, low on battery or has dropped a frame, and catches up later. Try it for a full set length before you rely on it.", "Muted")));
     }
 
-    void AfterRecording(StudioSettings s, Action save, Func<string, bool, Action<bool>, ToggleSwitch> toggle)
+    static T Named<T>(T e, string id) where T : DependencyObject { AutomationProperties.SetAutomationId(e, id); return e; }
+    static ComboBox Choice<T>(string header, (string Text, T Value)[] all, T now, Action<T> set)
     {
-        var on = toggle("Prepare everything for editing by itself", s.FinishAutomatically, v => s.FinishAutomatically = v);
-        AutomationProperties.SetAutomationId(on, "FinishAutomatically");
-        var where = Text("", "Muted");
-        Button none = null!;
-        void Show()
+        var box = new ComboBox { Header = header, Width = 360 };
+        foreach (var (text, value) in all) box.Items.Add(new ComboBoxItem { Content = text, Tag = value });
+        box.SelectedIndex = Math.Max(0, Array.FindIndex(all, a => Equals(a.Value, now)));
+        box.SelectionChanged += (_, _) => set((T)((ComboBoxItem)box.SelectedItem).Tag);
+        return box;
+    }
+
+    void SoundPanel(StudioSettings s, Action save)
+    {
+        var busy = new ProgressRing { Width = 20, Height = 20, IsActive = false };
+        var test = Button("Test Audacity", async () =>
         {
-            where.Text = s.DjFolder.Length == 0 ? "Folder of your DJ recordings: not chosen. Choose the one Rekordbox records into, and the right recording is found by its time." : $"Folder of your DJ recordings: {s.DjFolder}";
-            none.Visibility = s.DjFolder.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        }
-        none = Button("Do not look for it", () => { s.DjFolder = ""; save(); Show(); return Task.CompletedTask; });
-        Show();
-        Body.Children.Add(Panel(Text("After a recording", bold: true), on,
-            Text("Once all footage is on the drive, Studio lines the DJ recording up, cuts it to the footage and writes the files for DaVinci Resolve, Final Cut Pro and Premiere Pro. Then it tells you that you can pack up.", "Muted"),
-            where, Row(Button("Choose DJ folder", async () =>
+            busy.IsActive = true;
+            (bool Ok, string Text) r;
+            try { r = await Core.TestSoundAsync(); } finally { busy.IsActive = false; }
+            await Ui.Tell(r.Ok ? "Audacity is ready" : "Audacity is not ready", r.Text);
+        }, "TestAudacity");
+        live.Add((test, () => !Core.RecordingNow));
+        var audacity = new StackPanel { Spacing = 10 };
+        foreach (var e in (UIElement[])[
+            Text("Studio starts and stops Audacity with the cameras, fetches each set, lines it up by ear and cuts it to the same length as the videos. Once: in Audacity 3, open Preferences > Modules, set mod-script-pipe to Enabled and restart Audacity. Audacity 4 cannot be run by other programs; use a folder with it, or install Audacity 3.7 next to it.", "Muted"),
+            Choice("During a break", [("Pause Audacity too", false), ("Keep Audacity recording", true)], s.SoundThroughBreaks, v => { s.SoundThroughBreaks = v; save(); }),
+            Row(test, new HyperlinkButton { Content = "Audacity 3.7", NavigateUri = new("https://github.com/audacity/audacity/releases/tag/Audacity-3.7.9") }, busy)]) audacity.Children.Add(e);
+        var where = Text("");
+        void Where() => (where.Text, where.Foreground) = s.DjFolder == "" ? ("No folder chosen yet.", App.Brush("Warn")) : (s.DjFolder, App.Brush("Muted"));
+        Where();
+        var folder = new StackPanel { Spacing = 10 };
+        foreach (var e in (UIElement[])[
+            Text("Record with any program, for example Audacity 4 or Rekordbox: one recording for the whole evening, or one for each set. Save or export it into this folder, also days later. Studio finds the right one by ear, lines it up and cuts it for each set.", "Muted"),
+            where, Button("Choose folder", async () =>
             {
                 var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(App.Window.AppWindow.Id) { CommitButtonText = "Look here" };
-                if (await picker.PickSingleFolderAsync() is { } folder) { s.DjFolder = folder.Path; save(); Show(); }
-            }, "ChooseDjFolder"), none)));
+                if (await picker.PickSingleFolderAsync() is { } f) { s.DjFolder = f.Path; save(); Where(); }
+            }, "ChooseDjFolder")]) folder.Children.Add(e);
+        var off = Text("Only the sound of the phones is used.", "Muted");
+        void Show() => (audacity.Visibility, folder.Visibility, off.Visibility) = (s.SoundSource == "audacity" ? Visibility.Visible : Visibility.Collapsed, s.SoundSource == "folder" ? Visibility.Visible : Visibility.Collapsed, s.SoundSource is "audacity" or "folder" ? Visibility.Collapsed : Visibility.Visible);
+        Show();
+        Body.Children.Add(Panel(Text("Clean sound", bold: true),
+            Named(Choice("Comes from", [("The phones only", "off"), ("Audacity 3, run by Studio", "audacity"), ("A folder with recordings", "folder")], s.SoundSource, v => { s.SoundSource = v; save(); Show(); }), "SoundSource"),
+            audacity, folder, off, Text("The phones always record their own sound too, so there is a second copy, and everything you say between songs.", "Muted")));
+    }
+
+    void FilesPanel(StudioSettings s, Action save, Func<string, bool, Action<bool>, ToggleSwitch> toggle)
+    {
+        TextBlock pieces = Text("", "Muted"), names = Text("", "Muted");
+        names.IsTextSelectionEnabled = true;
+        ToggleSwitch keep = null!;
+        void Show()
+        {
+            pieces.Text = s.KeepPieces ? "They take the same space on the drive once more." : "Each part is deleted from the drive after the finished file was read back and checked.";
+            pieces.Visibility = keep.Visibility = s.JoinFiles ? Visibility.Visible : Visibility.Collapsed;
+            string word = s.SetWord.Trim() is { Length: > 0 } w ? w : "Set", session = s.LastSessionName == "" ? "Session" : s.LastSessionName;
+            names.Text = $"Possible: {FileNames.Tokens}\nNow: {string.Join(", ", new[] { "Decks", "Front" }.Select(c => FileNames.File(s.NamePattern, session, word + " 1", c, DateTimeOffset.Now) + ".mp4"))}";
+        }
+        TextBox Field(string header, string value, int width, Action<string> set) { var t = new TextBox { Header = header, Text = value, MaxLength = 120, Width = width, HorizontalAlignment = HorizontalAlignment.Left }; t.TextChanged += (_, _) => { set(t.Text); save(); Show(); }; return t; }
+        keep = toggle("Keep the original parts too", s.KeepPieces, v => { s.KeepPieces = v; Show(); });
+        Body.Children.Add(Panel(Text("Finished files", bold: true),
+            Named(toggle("Prepare everything for editing by itself", s.FinishAutomatically, v => s.FinishAutomatically = v), "FinishAutomatically"),
+            Named(toggle("One file per camera and set", s.JoinFiles, v => { s.JoinFiles = v; Show(); }), "JoinFiles"),
+            Text("The parts a phone records are joined without changing a single picture. All files of a set begin at the same moment and lie in one folder, ready to import.", "Muted"),
+            keep, pieces, Named(Field("File names", s.NamePattern, 360, v => s.NamePattern = v), "NamePattern"), Field("Word for a set", s.SetWord, 160, v => s.SetWord = v), names,
+            toggle("Timelines for DaVinci Resolve, Final Cut Pro and Premiere Pro", s.EditFiles, v => s.EditFiles = v)));
+        Show();
     }
 
     readonly TextBlock obsStatus = Text("");

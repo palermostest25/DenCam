@@ -55,12 +55,13 @@ public sealed partial class MainWindow : Window
     void Pressed(Shortcut s)
     {
         if (Ui.Busy) { Forward(); return; } // a question is open already; show it
-        if ((s == Shortcut.Record) != (App.Core.Sessions.Active == null)) return;
+        var recording = App.Core.Sessions.Active != null;
+        if (s switch { Shortcut.Record => recording, Shortcut.Pause => !recording, _ => !recording && App.Core.Paused == null }) return;
         if (Pages.Content is not CamerasPage) Nav.SelectedItem = Nav.MenuItems[0];
         // Studio stays behind Rekordbox unless it needs an answer. Stopping always does.
         ViaShortcut = true;
         if (s == Shortcut.Stop) Forward();
-        (Pages.Content as CamerasPage)?.RecordOrStop();
+        (Pages.Content as CamerasPage)?.Do(s);
     }
     public static bool ViaShortcut { get; private set; }
     public void Forward() { ViaShortcut = false; if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore(); Activate(); Platform.Native.SetForegroundWindow(Handle); }
@@ -68,7 +69,7 @@ public sealed partial class MainWindow : Window
     void Tick()
     {
         App.FollowSession();
-        App.Sleep.Set(App.Core.Working);
+        App.Sleep.Set(App.Core.Awake);
         var open = App.Core.Transfers.Count(t => t.State is not (TransferState.Verified or TransferState.Paused));
         if (open != badge) { badge = open; TransfersItem.Content = open > 0 ? $"Transfers ({open})" : "Transfers"; }
         (Pages.Content as IRefresh)?.Refresh();
@@ -78,8 +79,8 @@ public sealed partial class MainWindow : Window
     {
         if (closing) return;
         e.Cancel = true;
-        if (App.Core.Working && !await Ui.Confirm(App.Core.Sessions.Active != null ? "Cameras are still recording" : "Footage is still copying",
-            "Closing Studio does not stop the cameras. They keep recording on the phones, and copying resumes when you open Studio again.", "Close Studio")) return;
+        if (App.Core.Working && !await Ui.Confirm(App.Core.Sessions.Active != null ? "Cameras are still recording" : App.Core.Finishing ? "Files are still being made" : "Footage is still copying",
+            "Closing Studio does not stop the cameras. They keep recording on the phones, and the rest goes on when you open Studio again.", "Close Studio")) return;
         closing = true;
         timer.Stop();
         await App.Shutdown();
@@ -112,6 +113,14 @@ static class Ui
 
     public static string Clock(double ms) { var t = TimeSpan.FromMilliseconds(Math.Max(0, ms)); return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t:mm\\:ss}" : $"{t:mm\\:ss}"; }
     public static string Size(double bytes) => bytes >= 1e12 ? $"{bytes / 1e12:0.0} TB" : bytes >= 1e9 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0} MB";
+
+    public static async Task ShowFolder(string folder)
+    {
+        string? path = null;
+        try { if (App.Core.Destination.Current != null) path = App.Core.Destination.Resolve(folder); } catch (ProtocolException) { }
+        if (path != null && Directory.Exists(path)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = false });
+        else await Tell("Nothing copied yet", "The folder appears once the first clip is copied, and only while its drive is connected.");
+    }
 
     public static async Task<bool> ChooseDestination()
     {

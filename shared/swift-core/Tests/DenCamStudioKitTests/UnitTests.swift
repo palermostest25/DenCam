@@ -149,6 +149,13 @@ final class UnitTests: XCTestCase {
         XCTAssertGreaterThan(m?.confidence ?? 0, AudioAlign.minimumConfidence)
         let other = AudioAlign.find(master: AudioAlign.envelope(master, sampleRate: Double(rate)), clip: AudioAlign.envelope(music(30), sampleRate: Double(rate)))
         XCTAssertLessThan(other?.confidence ?? 99, AudioAlign.minimumConfidence)
+        // A steady tone in several files: where the files meet is not a sound to compare.
+        func hum(_ first: Int) -> [Float] {
+            var b = AudioAlign.EnvelopeBuilder(sampleRate: Double(rate))
+            for i in 0..<rate * 12 { let k = i % (rate * 4); if i > 0, k == 0 { b.seam() }; b.add(i > 0 && k < 40 ? 0 : Float(sin(Double(i + first) * 0.345))) }
+            return b.finish()
+        }
+        XCTAssertLessThan(AudioAlign.find(master: hum(0), clip: hum(7), near: 0, within: 0.15)?.confidence ?? 99, AudioAlign.minimumConfidence)
     }
 
     @MainActor func testOldSettingsFilesStillLoad() async throws {
@@ -171,59 +178,40 @@ final class UnitTests: XCTestCase {
         try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 8000, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]).write(from: b)
     }
 
-    func testDjRecordingIsFoundByItsTimeAndCutExactly() throws {
-        let dir = try Repo.temp(), sub = dir.appendingPathComponent("2026"), from = Date().addingTimeInterval(-600), to = from.addingTimeInterval(60)
-        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
-        for (name, end) in [("before.wav", from.addingTimeInterval(-5)), ("partly.wav", from.addingTimeInterval(20)), ("set.wav", to.addingTimeInterval(20)), ("later.wav", to.addingTimeInterval(200))] {
-            let u = sub.appendingPathComponent(name)
-            try ramp(u, seconds: 100)
-            try FileManager.default.setAttributes([.modificationDate: end], ofItemAtPath: u.path)
-        }
-        try Data("x".utf8).write(to: sub.appendingPathComponent("notes.txt"))
-        XCTAssertEqual(MasterAudio.find(in: dir, from: from, to: to)?.lastPathComponent, "set.wav")
-        XCTAssertNil(MasterAudio.find(in: dir, from: from.addingTimeInterval(-7200), to: from.addingTimeInterval(-3600)))
-
-        let out = dir.appendingPathComponent("cut.wav")
-        try MasterAudio.cut(sub.appendingPathComponent("set.wav"), from: 20_000, length: 30_000, to: out)
+    func testMacReadsAndCutsARecordingExactly() async throws {
+        let dir = try Repo.temp(), a = dir.appendingPathComponent("set.wav"), out = dir.appendingPathComponent("cut.wav"), r = MacSound()
+        try ramp(a, seconds: 100)
+        let length = await r.seconds(a), none = await r.seconds(Repo.root.appendingPathComponent("VERSION"))
+        XCTAssertEqual(length ?? 0, 100, accuracy: 0.001)
+        XCTAssertNil(none)
+        let c = try await Sound.cut(r, a, from: 20, length: 30, drift: 0, to: out)
+        XCTAssertEqual(c.covered, 30)
         let f = try AVAudioFile(forReading: out), b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length))!
         try f.read(into: b)
         XCTAssertEqual(f.length, 240_000)
         XCTAssertEqual(f.fileFormat.settings[AVLinearPCMBitDepthKey] as? Int, 24)
         XCTAssertEqual(b.floatChannelData![1][0], 0.2, accuracy: 1e-5)
         XCTAssertEqual(b.floatChannelData![0][239_999], 0.5, accuracy: 1e-5)
-        XCTAssertThrowsError(try MasterAudio.cut(sub.appendingPathComponent("set.wav"), from: 200_000, length: 1000, to: dir.appendingPathComponent("none.wav")))
     }
     #endif
 
-    /// The same session as in the Windows test; both Studios must place every clip on the same frame.
-    @MainActor func testEditorTimeline() async throws {
-        func clip(_ camera: Int, _ seq: Int, _ start: Int64, _ length: Int64, _ gap: Int64 = 0, _ range: String? = nil) -> Clip {
-            Clip(clipId: String(format: "00000000-0000-4000-8000-%06d%06d", camera, seq), seq: seq, bytes: 1, sha256: String(repeating: "a", count: 64), startPtsUs: start * 1000, startMonoMs: 0, durationMs: length, width: 1920, height: 1080, fps: 30,
-                 codec: "hevc", rotation: camera == 2 ? 90 : 0, frames: 1, gapBeforeUs: gap, audioCodec: camera == 3 ? nil : "aac", dynamicRange: range)
+    /// The same evening as in the Windows test; both Studios must place every file on the same frame.
+    func testEditorTimeline() throws {
+        func item(_ n: String, _ start: Double, _ length: Double, _ upright: Bool = false, _ range: String? = nil, width: Int = 1920) -> EditTimeline.Item {
+            .init(path: "/Volumes/My SSD/DenCam/\(n)", name: n, start: start, length: length, width: width == 0 ? 0 : upright ? 1080 : 1920, height: width == 0 ? 0 : upright ? 1920 : 1080, fps: 30, range: range, audio: n != "s1.mp4")
         }
-        func camera(_ n: Int, _ name: String, _ clips: [Clip]) -> SessionCamera {
-            var c = SessionCamera(deviceId: "\(n)", name: name, folder: "0\(n)", model: "m")
-            c.manifest = ["clips": .array(clips.map(\.json))]
-            return c
-        }
-        var s = SessionRecord(id: "00000000-0000-4000-8000-000000000000", name: "Perth & <DJ> Hub", started: Date(timeIntervalSince1970: 0))
-        s.cameras = [camera(1, "Decks", [clip(1, 1, 0, 60_000), clip(1, 2, 60_000, 60_000), clip(1, 3, 125_000, 10_000, 5_000_000)]), camera(2, "Front", [clip(2, 1, 0, 60_000), clip(2, 2, 60_000, 60_000)]), camera(3, "Side", [clip(3, 1, 0, 60_000, 0, "hlg")])]
-        (s.cameras[0].startOffsetMs, s.cameras[0].audioOffsetMs, s.cameras[0].audioDriftPpm) = (20, 90_020, 100)
-        (s.cameras[1].startOffsetMs, s.cameras[1].manualOffsetMs) = (50, 100)
-        s.cues = [5000]
-        var files = Dictionary(uniqueKeysWithValues: s.cameras.flatMap { c in c.clips.map { ($0.clipId, "/Volumes/My SSD/DenCam/\(c.folder)/\($0.file)") } })
-        XCTAssertNil(EditTimeline(s, files: [:], master: nil))
-
-        let with = EditTimeline(s, files: files, master: ("/Volumes/My SSD/DenCam/audio/dj-master.wav", 600_000))!
-        XCTAssertEqual(with.tracks.map { with.placed($0).map(\.start) }, [[2701, 4501, 6451], [2705, 4505], [2700]]) // Side has no match and sits at the common start
-        XCTAssertEqual(with.placed(with.tracks[0]).map(\.length), [1800, 1800, 300])
-        XCTAssertEqual(with.frames, 18_000)
-        XCTAssertEqual(with.markers.map { Int($0.at) }, [95_000, 215_032])
-
-        files[s.cameras[2].clips[0].clipId] = nil // not copied yet
-        let without = EditTimeline(s, files: files, master: nil)!
-        XCTAssertEqual(without.tracks.map(\.name), ["Decks", "Front"])
-        XCTAssertEqual(without.placed(without.tracks[1]).map(\.start), [4, 1804])
+        let one = EditTimeline.SetPlan(title: "Set 1", length: 61_000.4, tracks: [.init(name: "Decks", items: [item("a1.mp4", 0, 61_000)]), .init(name: "Front", items: [item("b1.mp4", 0, 60_500, true)]), .init(name: "Side", items: [item("s1.mp4", 125, 20_000, false, "hlg"), item("s2.mp4", 20_140, 20_000)])],
+                                       sounds: [item("a1.wav", 0, 61_000, width: 0)], markers: [(5000, "Sync flash")])
+        let two = EditTimeline.SetPlan(title: "Set 2 Anna", length: 10_500, tracks: [.init(name: "Side", items: [item("s3.mp4", 40, 9000)]), .init(name: "Decks", items: [item("a2.mp4", 0, 10_500)]), .init(name: "Empty", items: [])], sounds: [], markers: [])
+        XCTAssertNil(EditTimeline("x", sets: [.init(title: "Set 1", length: 0, tracks: [], sounds: [], markers: [])]))
+        let with = EditTimeline("Perth & <DJ> Hub", sets: [one, two])!, without = EditTimeline("Perth & <DJ> Hub", sets: [two])!
+        XCTAssertEqual(with.tracks.map(\.name), ["Decks", "Front", "Side"])
+        XCTAssertEqual(with.tracks.map { with.placed($0).map(\.start) }, [[0, 1860], [0], [4, 604, 1861]])
+        XCTAssertEqual(with.placed(with.tracks[2]).map(\.length), [600, 600, 270])
+        XCTAssertEqual(with.frames, 2175)
+        XCTAssertEqual(with.markers.map { "\(Int($0.at)) \($0.text)" }, ["0 Set 1", "5000 Sync flash", "62000 Set 2 Anna"])
+        XCTAssertEqual(with.masters.map(\.length), [61_000])
+        XCTAssertTrue(without.markers.isEmpty)
 
         let texts = [with.fcpxml(multicam: false), with.fcpxml(multicam: true), with.premiere(), without.fcpxml(multicam: true)]
         for t in texts {

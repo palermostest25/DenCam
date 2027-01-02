@@ -21,7 +21,12 @@ public sealed class SessionCamera
     public double? AudioOffsetMs { get; set; }
     public double? AudioConfidence { get; set; }
     public double? AudioDriftPpm { get; set; }
-    public JsonObject? Manifest { get; set; }
+    /// <summary>The same start, corrected by what the phones heard together. Better than the clocks when the Wi-Fi was slow.</summary>
+    public double? HeardOffsetMs { get; set; }
+    public JsonObject? Manifest { get; set { field = value; clips = null; } }
+    IReadOnlyList<ClipInfo>? clips;
+    /// <summary>Asked for all the time, so the manifest is read only once.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public IReadOnlyList<ClipInfo> Clips => clips ??= ClipInfo.From(Manifest);
 
     /// <summary>Clips that already left the phone stay in the record, which is the only place that knows their timing.</summary>
     internal static JsonObject Merged(JsonObject? old, JsonObject now)
@@ -45,11 +50,21 @@ public sealed class SessionRecord
     public bool Active { get; set; }
     public int PlannedMinutes { get; set; }
     public string? MasterAudio { get; set; }
-    /// <summary>What the last automatic preparation contained, and what it said.</summary>
-    public string? Finished { get; set; }
-    public string? FinishNote { get; set; }
     /// <summary>Sync flashes in milliseconds after the common start.</summary>
     public List<double>? Cues { get; set; }
+    /// <summary>Which evening and which of its sets this is. Older recordings have neither.</summary>
+    public string? Event { get; set; }
+    public int? Set { get; set; }
+    public string? Title { get; set; }
+    /// <summary>The common start on Studio's clock, shared by every recording of the set.</summary>
+    public double? StartClock { get; set; }
+    /// <summary>Where the finished files begin, in milliseconds from the common start.</summary>
+    public double? ZeroMs { get; set; }
+    /// <summary>How many cameras had been compared by ear when that was done last.</summary>
+    public int? Listened { get; set; }
+    /// <summary>Finished files and clean sound of the set. Kept in the first recording of the set. Lists are replaced, never changed, because several threads read them.</summary>
+    public List<MadeFile>? Made { get; set; }
+    public List<SetSound>? Sounds { get; set; }
     public List<SessionCamera> Cameras { get; set; } = [];
 }
 
@@ -58,6 +73,7 @@ public sealed record ClipInfo(string ClipId, int Seq, string File, long Bytes, s
     public int Width { get; init; }
     public int Height { get; init; }
     public int Fps { get; init; }
+    public string? Codec { get; init; }
     public int Rotation { get; init; }
     public long GapBeforeUs { get; init; }
     public string? AudioCodec { get; init; }
@@ -71,7 +87,7 @@ public sealed record ClipInfo(string ClipId, int Seq, string File, long Bytes, s
         return new(id, (int)o.Int("seq")!.Value, file, o.Int("bytes")!.Value, sha, o.Int("startPtsUs") ?? 0, o.Int("durationMs") ?? 0, o.Bool("recovered") ?? false)
         {
             Width = Small(o, "width"), Height = Small(o, "height"), Fps = Small(o, "fps"), Rotation = Small(o, "rotation"), GapBeforeUs = o.Int("gapBeforeUs") ?? 0,
-            AudioCodec = o.Str("audioCodec"), DynamicRange = o.Str("dynamicRange") is "sdr" ? null : o.Str("dynamicRange"),
+            AudioCodec = o.Str("audioCodec"), Codec = o.Str("codec"), DynamicRange = o.Str("dynamicRange") is "sdr" ? null : o.Str("dynamicRange"),
         };
     }
     static int Small(JsonObject? o, string key) => (int)Math.Clamp(o.Int(key) ?? 0, 0, 100_000);
@@ -95,9 +111,12 @@ public sealed class SessionLibrary
 
     public IReadOnlyList<SessionRecord> All { get { lock (gate) return [.. sessions.Values.OrderByDescending(s => s.Started)]; } }
     public SessionRecord? Find(string? id) { lock (gate) return id == null ? null : sessions.GetValueOrDefault(id); }
-    public SessionRecord? Active { get { lock (gate) return sessions.Values.FirstOrDefault(s => s.Active); } }
+    public SessionRecord? Active { get { lock (gate) return sessions.Values.Where(s => s.Active).MinBy(s => s.Started); } }
+    /// <summary>Usually one. A camera that had to start again during a set has a second one.</summary>
+    public IReadOnlyList<SessionRecord> AllActive { get { lock (gate) return [.. sessions.Values.Where(s => s.Active).OrderBy(s => s.Started)]; } }
     public void Save(SessionRecord s) { lock (gate) { sessions[s.Id] = s; Files.WriteJson(Path.Combine(directory, s.Id + ".json"), s); } }
 
+    /// <summary>For a recording that was found on a phone and belongs to no evening of this Studio.</summary>
     public static string FolderName(string name, DateTimeOffset at, string id) => $"{at.LocalDateTime:yyyy-MM-dd_HHmm}_{Protocol.Sanitise(name)}_{id[..8]}";
 }
 

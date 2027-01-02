@@ -1,7 +1,12 @@
 #!/bin/bash
-# Decodes every clip of a session folder and measures gaps inside and between files. Needs ffmpeg.
-#   ./tools/check-footage.sh "/Volumes/SSD/DenCam/2026-12-28_1930_Set_1a2b3c4d"
+# Decodes every clip of an event or session folder and measures gaps inside and between files. Needs ffmpeg.
+#   ./tools/check-footage.sh "/Volumes/SSD/DenCam/2026-12-28 19.30 Perth DJ Hub"
 set -euo pipefail
+if [ -d "${1:-}/Original files" ]; then
+  bad=0
+  for set in "$1/Original files"/*/; do [ -d "$set/cameras" ] && { echo "$(basename "$set")"; "$0" "${set%/}" || bad=1; }; done
+  exit $bad
+fi
 [ -d "${1:-}/cameras" ] || { sed -n '2,3p' "$0" | sed 's/^# *//'; exit 2; }
 command -v ffprobe > /dev/null || { echo "Install ffmpeg first" >&2; exit 2; }
 bad=0

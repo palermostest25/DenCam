@@ -9,6 +9,8 @@ public struct SessionCamera: Codable, Sendable, Equatable, Identifiable {
     public var startOffsetMs: Double?, clockUncertaintyMs: Double?
     public var manualOffsetMs = 0.0
     public var audioOffsetMs: Double?, audioConfidence: Double?, audioDriftPpm: Double?
+    /// The same start, corrected by what the phones heard together. Better than the clocks when the Wi-Fi was slow.
+    public var heardOffsetMs: Double?
     public var manifest: JSON?
     public var id: String { deviceId }
     public var clips: [Clip] { manifest.map(Clip.all(in:)) ?? [] }
@@ -28,11 +30,17 @@ public struct SessionRecord: Codable, Sendable, Equatable, Identifiable {
     public var stopped: Date?
     public var active = false, plannedMinutes = 0
     public var masterAudio: String?
-    /// What the last automatic preparation contained, and what it said.
-    public var finished: String?, finishNote: String?
     /// Sync flashes in milliseconds after the common start.
     public var cues: [Double]?
     public var cameras: [SessionCamera] = []
+    /// Which evening and which of its sets this is. Older recordings have neither.
+    public var event: String?, set: Int?, title: String?
+    /// The common start on Studio's clock, shared by every recording of the set; and where the finished files begin, in milliseconds from it.
+    public var startClock: Double?, zeroMs: Double?
+    /// How many cameras had been compared by ear when that was done last.
+    public var listened: Int?
+    /// Finished files and clean sound of the set. Kept in the first recording of the set.
+    public var made: [MadeFile]?, sounds: [SetSound]?
 
     public init(id: String, name: String, started: Date) { self.id = id; self.name = name; self.started = started; folder = Self.folderName(name, started, id) }
 

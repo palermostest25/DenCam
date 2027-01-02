@@ -2,7 +2,7 @@ using System.Text;
 
 namespace DenCam.Core;
 
-/// <summary>The session as an editor sees it: one track per camera, the DJ recording, and markers. All times are milliseconds from the start of the timeline.</summary>
+/// <summary>The evening as an editor sees it: one track per camera, the clean sound, and markers. All times are milliseconds from the start of the timeline.</summary>
 public sealed class EditTimeline
 {
     public sealed record Item(string Path, string Name, double Start, double Length, int Width, int Height, int Fps, string? Range, bool Audio);
@@ -14,66 +14,39 @@ public sealed class EditTimeline
     public int Width { get; private init; }
     public int Height { get; private init; }
     public List<Track> Tracks { get; private set; } = [];
-    public Item? Master { get; private set; }
+    public List<Item> Masters { get; private set; } = [];
     public List<(double At, string Text)> Markers { get; private set; } = [];
 
-    /// <summary><paramref name="files"/> maps clip IDs to verified copies. Null when there is nothing to put on a timeline.</summary>
-    public static EditTimeline? Create(SessionRecord s, IReadOnlyDictionary<string, string> files, (string Path, double Length)? master)
+    public sealed record SetPlan(string Title, double Length, List<Track> Tracks, List<Item> Sounds, List<(double At, string Text)> Markers);
+
+    /// <summary>A whole evening: its sets one after another, each on a full second. Finished files all begin with their set; separate files lie where they were recorded.</summary>
+    public static EditTimeline? Create(string name, IReadOnlyList<SetPlan> sets)
     {
-        var used = s.Cameras.Select(c => (Camera: c, Clips: ClipInfo.From(c.Manifest).Where(k => files.ContainsKey(k.ClipId) && k.DurationMs > 0 && k.Fps > 0).ToList())).Where(u => u.Clips.Count > 0).ToList();
-        if (used.Count == 0) return null;
-        var main = used[0].Clips[0];
-        // With the DJ recording aligned, its start is zero. Cameras without a match are placed by their measured start.
-        var aligned = used.Where(u => u.Camera.AudioOffsetMs != null).Select(u => u.Camera.AudioOffsetMs!.Value - (u.Camera.StartOffsetMs ?? 0)).ToList();
-        var zero = master != null && aligned.Count > 0 ? aligned.Average() : 0;
-        var upright = main.Rotation % 180 != 0;
-        var line = new EditTimeline
+        var all = sets.SelectMany(s => s.Tracks).SelectMany(t => t.Items).ToList();
+        if (all.Count == 0) return null;
+        var line = new EditTimeline { Name = name, Fps = all.GroupBy(i => i.Fps).OrderByDescending(g => g.Count()).ThenByDescending(g => g.Key).First().Key, Width = all[0].Width, Height = all[0].Height };
+        double at = 0;
+        foreach (var s in sets)
         {
-            Name = s.Name, Fps = used.SelectMany(u => u.Clips).GroupBy(k => k.Fps).OrderByDescending(g => g.Count()).ThenByDescending(g => g.Key).First().Key,
-            Width = upright ? main.Height : main.Width, Height = upright ? main.Width : main.Height,
-        };
-        foreach (var (c, clips) in used)
-        {
-            var origin = (master != null ? c.AudioOffsetMs : null) ?? zero + (c.StartOffsetMs ?? 0);
-            var speed = 1 + (master != null ? c.AudioDriftPpm ?? 0 : 0) / 1e6;
-            double At(ClipInfo k) => origin + c.ManualOffsetMs + k.StartPtsUs / 1000.0 * speed;
-            line.Tracks.Add(new(c.Name, [.. clips.Select(k =>
-            {
-                var turned = k.Rotation % 180 != 0;
-                return new Item(files[k.ClipId], $"{c.Name} {k.Seq}", At(k), k.DurationMs, turned ? k.Height : k.Width, turned ? k.Width : k.Height, k.Fps, k.DynamicRange, k.AudioCodec != null);
-            })]));
-            foreach (var k in clips.Where(k => k.GapBeforeUs > 1e6 / k.Fps)) line.Markers.Add((At(k), $"{c.Name}: {k.GapBeforeUs / 1000} ms missing before this file"));
+            Item Move(Item i) => i with { Start = i.Start + at };
+            foreach (var t in s.Tracks.Where(t => t.Items.Count > 0))
+                if (line.Tracks.FirstOrDefault(x => x.Name == t.Name) is { } known) known.Items.AddRange(t.Items.Select(Move)); else line.Tracks.Add(new(t.Name, [.. t.Items.Select(Move)]));
+            line.Masters.AddRange(s.Sounds.Select(Move));
+            if (sets.Count > 1) line.Markers.Add((at, s.Title));
+            line.Markers.AddRange(s.Markers.Select(m => (m.At + at, m.Text)));
+            at += Math.Ceiling(Math.Max(s.Length, 1000) / 1000) * 1000;
         }
-        foreach (var q in s.Cues ?? []) line.Markers.Add((zero + q, "Sync flash"));
-        if (master is { } m) line.Master = new(m.Path, "DJ recording", 0, m.Length, 0, 0, line.Fps, null, true);
         line.FromZero();
         return line;
-    }
-
-    /// <summary>The part of the DJ recording that lies under the footage, in milliseconds from its beginning. Null when they do not meet.</summary>
-    public (double From, double Length)? Overlap()
-    {
-        if (Master is not { } m) return null;
-        var items = Tracks.SelectMany(t => t.Items).ToList();
-        double from = Math.Max(items.Min(i => i.Start), m.Start), to = Math.Min(items.Max(i => i.Start + i.Length), m.Start + m.Length);
-        return to - from < 1000 ? null : (from - m.Start, to - from);
-    }
-
-    /// <summary>Puts the cut piece where the whole recording was. The timeline then begins with the footage.</summary>
-    public void Use(string cut, (double From, double Length) part)
-    {
-        Master = Master! with { Path = cut, Start = Master.Start + part.From, Length = part.Length };
-        FromZero();
     }
 
     /// <summary>An editor's timeline cannot begin before zero.</summary>
     void FromZero()
     {
-        var line = this;
-        var first = Math.Min(line.Tracks.SelectMany(t => t.Items).Min(i => i.Start), line.Master?.Start ?? double.PositiveInfinity);
-        line.Tracks = [.. line.Tracks.Select(t => new Track(t.Name, [.. t.Items.Select(i => i with { Start = i.Start - first })]))];
-        if (line.Master is { } d) line.Master = d with { Start = d.Start - first };
-        line.Markers = [.. line.Markers.Select(k => (Math.Max(0, k.At - first), k.Text)).OrderBy(k => k.Item1)];
+        var first = Tracks.SelectMany(t => t.Items).Concat(Masters).Min(i => i.Start);
+        Tracks = [.. Tracks.Select(t => new Track(t.Name, [.. t.Items.Select(i => i with { Start = i.Start - first })]))];
+        Masters = [.. Masters.Select(i => i with { Start = i.Start - first })];
+        Markers = [.. Markers.Select(k => (Math.Max(0, k.At - first), k.Text)).OrderBy(k => k.Item1)];
     }
 
     static int Length(double ms, int fps) => Math.Max(1, (int)(ms * fps / 1000 + 0.01));
@@ -96,7 +69,7 @@ public sealed class EditTimeline
         }
         return list;
     }
-    IEnumerable<Track> MasterTrack(string name) => Master is { } m ? [new(name, [m])] : [];
+    IEnumerable<Track> MasterTrack(string name) => Masters.Count > 0 ? [new(name, Masters)] : [];
     public int Frames => Tracks.Concat(MasterTrack("")).SelectMany(Place).Max(p => p.Start + p.Length);
 
     static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
@@ -135,7 +108,7 @@ public sealed class EditTimeline
             refs[i.Path] = (a, f);
             resources.Add($"<asset id=\"{a}\" name=\"{Escape(i.Name)}\" start=\"0s\" duration=\"{Length(i.Length, i.Fps)}/{i.Fps}s\" hasVideo=\"1\" format=\"{f}\"{(i.Audio ? " hasAudio=\"1\" audioSources=\"1\" audioChannels=\"1\" audioRate=\"48000\"" : "")}><media-rep kind=\"original-media\" src=\"{Url(i.Path)}\"/></asset>");
         }
-        if (Master is { } m)
+        foreach (var m in Masters)
         {
             var a = Id();
             refs[m.Path] = (a, "");
@@ -152,21 +125,21 @@ public sealed class EditTimeline
         if (multicam)
         {
             List<string> angles = [];
-            foreach (var (n, track) in MasterTrack("DJ recording").Concat(Tracks).Index())
+            foreach (var (n, track) in MasterTrack("Clean sound").Concat(Tracks).Index())
             {
                 var at = 0;
                 List<string> parts = [];
                 foreach (var p in Place(track))
                 {
                     if (p.Start > at) parts.Add($"<gap name=\"Gap\" offset=\"{T(at)}\" start=\"0s\" duration=\"{T(p.Start - at)}\"/>");
-                    parts.Add(Clip(p, null, p.Item == Master));
+                    parts.Add(Clip(p, null, p.Item.Width == 0));
                     at = p.Start + p.Length;
                 }
                 angles.Add($"<mc-angle name=\"{Escape(track.Name)}\" angleID=\"A{n}\">\n{string.Join("\n", parts)}\n</mc-angle>");
             }
             var media = Id();
             resources.Add($"<media id=\"{media}\" name=\"{Escape(Name)}\"><multicam format=\"{sequence}\" tcStart=\"0s\" tcFormat=\"NDF\">\n{string.Join("\n", angles)}\n</multicam></media>");
-            var sources = Master == null ? "<mc-source angleID=\"A0\" srcEnable=\"all\"/>" : "<mc-source angleID=\"A0\" srcEnable=\"audio\"/><mc-source angleID=\"A1\" srcEnable=\"video\"/>";
+            var sources = Masters.Count == 0 ? "<mc-source angleID=\"A0\" srcEnable=\"all\"/>" : "<mc-source angleID=\"A0\" srcEnable=\"audio\"/><mc-source angleID=\"A1\" srcEnable=\"video\"/>";
             story = $"<mc-clip ref=\"{media}\" offset=\"0s\" name=\"{Escape(Name)}\" start=\"0s\" duration=\"{T(total)}\">{sources}\n{marks}</mc-clip>";
         }
         else
@@ -211,7 +184,7 @@ public sealed class EditTimeline
         var video = string.Join("\n", Tracks.Select(t => $"<track>\n{Items(t, "video")}\n</track>"));
         var sound = MasterTrack("").Concat(Tracks.Select(t => new Track(t.Name, [.. t.Items.Where(i => i.Audio)])).Where(t => t.Items.Count > 0)).ToList();
         // The microphones are there for reference; only the DJ recording is heard.
-        var audio = string.Join("\n", sound.Select((t, i) => $"<track>{(Master != null && i > 0 ? "<enabled>FALSE</enabled>" : "")}\n{Items(t, "audio")}\n</track>"));
+        var audio = string.Join("\n", sound.Select((t, i) => $"<track>{(Masters.Count > 0 && i > 0 ? "<enabled>FALSE</enabled>" : "")}\n{Items(t, "audio")}\n</track>"));
         var marks = string.Join("\n", Markers.Select(k => $"<marker><name>{Escape(k.Text)}</name><in>{(int)(k.At * Fps / 1000)}</in><out>-1</out></marker>"));
         return $"""
             <?xml version="1.0" encoding="UTF-8"?>
@@ -233,30 +206,62 @@ public sealed class EditTimeline
 
 public sealed partial class Studio
 {
-    /// <summary>Writes timeline files that point at the verified copies. The footage itself is not touched and older exports are kept.
-    /// <paramref name="cut"/> writes a piece of the DJ recording (start and length in milliseconds) to a new file; it is used once an angle is lined up.</summary>
-    public async Task<(string Message, string? Folder)> ExportForEditorsAsync(SessionRecord s, (string Path, double Length)? master, Action<double, double, string>? cut = null)
+    /// <summary>What the evening contains, set by set: the finished files where there are any, otherwise the separate ones.</summary>
+    List<EditTimeline.SetPlan> Plans(EventRecord e)
     {
-        var mine = Transfers.Where(t => t.SessionId == s.Id).ToList();
+        List<EditTimeline.SetPlan> plans = [];
+        string? There(string f) => Destination.Resolve(e.Folder, f) is var p && File.Exists(p) ? p : null;
+        foreach (var g in Sets(e))
+        {
+            var zero = g.First.ZeroMs ?? 0;
+            List<EditTimeline.Track> tracks = [];
+            List<(double, string)> marks = [];
+            foreach (var c in g.Cameras)
+            {
+                List<EditTimeline.Item> items = [];
+                HashSet<string> used = [];
+                foreach (var m in (g.First.Made ?? []).Where(m => m.DeviceId == c.DeviceId))
+                {
+                    if (There(m.File) is not { } path) continue;
+                    used.UnionWith(m.Clips);
+                    items.Add(new(path, c.Name, 0, m.LengthMs, m.Width, m.Height, m.Fps, m.Range, m.Audio));
+                }
+                foreach (var p in Parts(g, c.DeviceId))
+                {
+                    var (k, at, turned) = (p.Clip, p.OffsetMs - zero + p.Clip.StartPtsUs / 1000.0, p.Clip.Rotation % 180 != 0);
+                    if (k.DurationMs <= 0 || k.Fps <= 0) continue;
+                    if (k.GapBeforeUs > 1e6 / k.Fps) marks.Add((at, $"{c.Name}: {k.GapBeforeUs / 1000} ms missing here"));
+                    if (!used.Contains(k.ClipId) && File.Exists(p.Path)) items.Add(new(p.Path, $"{c.Name} {k.Seq}", at, k.DurationMs, turned ? k.Height : k.Width, turned ? k.Width : k.Height, k.Fps, k.DynamicRange, k.AudioCodec != null));
+                }
+                // Two files that begin together, after a change of picture size, each need a track.
+                var own = items.Where(i => i.Start == 0).ToList();
+                tracks.Add(new(c.Name, [.. own.Take(1), .. items.Where(i => i.Start != 0)]));
+                tracks.AddRange(own.Skip(1).Select((i, n) => new EditTimeline.Track($"{c.Name} ({n + 2})", [i])));
+            }
+            List<EditTimeline.Item> sounds = [.. SoundsOf(g).Select(p => p.Made).OfType<MadeFile>().Take(1).Where(m => There(m.File) != null).Select(m => new EditTimeline.Item(There(m.File)!, "Clean sound", 0, m.LengthMs, 0, 0, 30, null, true))];
+            marks.AddRange(g.Sessions.SelectMany(s => s.Cues ?? []).Select(q => (q - zero, "Sync flash")));
+            if (tracks.Any(t => t.Items.Count > 0)) plans.Add(new(Title(g), Math.Max(LengthOf(g), tracks.SelectMany(t => t.Items).Max(i => i.Start + i.Length)), tracks, sounds, marks));
+        }
+        return plans;
+    }
+
+    /// <summary>Writes timeline files that point at the finished files. The footage is not touched and older edit files are kept.</summary>
+    public async Task<(string Message, string? Folder)> WriteEditFilesAsync(EventRecord e)
+    {
         try
         {
-            var files = mine.Where(t => t.State == TransferState.Verified && File.Exists(t.Path)).ToDictionary(t => t.Clip.ClipId, t => t.Path!);
-            if (EditTimeline.Create(s, files, master) is not { } line) return ("No copied footage can be reached. Copy the clips first and connect the drive.", null);
-            var folder = Destination.Resolve(s.Folder, "exports", $"{DateTime.Now:yyyy-MM-dd_HHmmss}");
-            Directory.CreateDirectory(folder);
-            var matched = s.Cameras.Any(c => c.AudioOffsetMs != null && ClipInfo.From(c.Manifest).Any(k => files.ContainsKey(k.ClipId)));
-            var isCut = false;
-            if (cut != null && matched && line.Overlap() is { } part)
-            {
-                var piece = Path.Combine(folder, "dj-recording-cut.wav");
-                try { await Task.Run(() => cut(part.From, part.Length, piece)); line.Use(piece, part); isCut = true; }
-                catch (Exception e) when (e is not OutOfMemoryException) { Log($"The DJ recording was not cut: {e.Message}"); File.Delete(piece); }
-            }
-            foreach (var (name, text) in new[] { ("resolve-timeline.fcpxml", line.Fcpxml(false)), ("final-cut-multicam.fcpxml", line.Fcpxml(true)), ("premiere.xml", line.Premiere()) })
-                await File.WriteAllTextAsync(Path.Combine(folder, name), text);
-            var left = mine.Count - files.Count;
-            return ("Files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? $" {left} clips are not copied yet and are missing from them." : "") + (master == null ? " There is no DJ recording in them." : isCut ? " The DJ recording is lined up and cut to the footage." : !matched ? " The DJ recording could not be lined up with any camera, so it lies at the start, uncut." : " The DJ recording is not cut."), folder);
+            var all = Plans(e);
+            if (EditTimeline.Create(e.Name, all) is not { } line) return ("No copied footage can be reached. Copy it first and connect the drive.", null);
+            var folder = $"{e.Folder}/Edit files/{FileNames.Date(DateTimeOffset.Now, "yyyy-MM-dd HH.mm.ss")}";
+            var path = Directory.CreateDirectory(Destination.Resolve(folder)).FullName;
+            foreach (var (name, text) in new[] { ("DaVinci Resolve.fcpxml", line.Fcpxml(false)), ("Final Cut Pro.fcpxml", line.Fcpxml(true)), ("Premiere Pro.xml", line.Premiere()) })
+                await File.WriteAllTextAsync(Path.Combine(path, name), text);
+            Update(e, x => x.EditFolder = folder);
+            var mine = Sets(e).SelectMany(g => g.Sessions).Select(s => s.Id).ToHashSet();
+            var left = Transfers.Count(t => t.State != TransferState.Verified && mine.Contains(t.SessionId));
+            var silent = all.Where(p => p.Sounds.Count == 0).Select(p => p.Title).ToList();
+            return ("The files for DaVinci Resolve, Final Cut Pro and Premiere Pro are ready." + (left > 0 ? $" {left} clips are not copied yet and are missing from them." : "") + (silent.Count == 0 ? "" : $" Without clean sound: {string.Join(", ", silent)}."), path);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { return ($"The files could not be written: {e.Message}", null); }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException or InvalidOperationException or ProtocolException) { return ($"The files could not be written: {x.Message}", null); }
     }
 }

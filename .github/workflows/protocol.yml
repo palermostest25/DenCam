@@ -1,6 +1,6 @@
 name: Protocol
 on:
-  push: { branches: [main], paths: [protocol/**, tools/**, .github/workflows/protocol.yml] }
+  push: { branches: [main], paths: [protocol/**, tools/**, shared/swift-core/**, .github/workflows/protocol.yml] }
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
@@ -17,4 +17,4 @@ jobs:
       - name: Generated vectors are current (signatures are random, so handshake.json is not compared)
         run: python tools/make_vectors.py && git diff --exit-code protocol ':!protocol/conformance/handshake.json'
       - name: Swift core on Linux
-        run: docker run --rm -v "$PWD:/w" -w /w/shared/swift-core swift:6.2 swift test
+        run: docker run --rm -v "$PWD:/w" -w /w/shared/swift-core swift:6.2 sh -c "apt-get update -q && apt-get install -qy python3 ffmpeg > /dev/null && swift test"

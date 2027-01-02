@@ -27,9 +27,9 @@ public sealed partial class Studio
                 var offset = c.Clock?.Offset ?? 0;
                 return (Camera: c, Offset: offset, Outcome: await CommandAsync(c, "SYNC_CUE", new() { ["atMonoMs"] = (long)(at + offset), ["sound"] = sound }));
             }));
-            if (Sessions.Active is { } s && results.Any(r => r.Outcome.Ok) && CommonStart(s) is { } start)
+            if (Sessions.Active is { } s && results.Any(r => r.Outcome.Ok) && SetClock(s) is { } start)
             {
-                lock (gate) { (s.Cues ??= []).Add(Math.Round(at - start)); Sessions.Save(s); }
+                lock (gate) { s.Cues = [.. s.Cues ?? [], Math.Round(at - start)]; Sessions.Save(s); }
                 WriteSessionFile(s);
             }
             var lines = results.Select(r => !r.Outcome.Ok ? $"{r.Camera.Name}: {r.Outcome.Message ?? r.Outcome.Code ?? "no answer"}"

@@ -6,11 +6,13 @@ public enum AudioAlign {
     public static let envelopeRate = 200
     /// Below this the match is noise and must not be applied automatically.
     public static let minimumConfidence = 12.0
+    /// A sound that changes less than this from one moment to the next has nothing to compare: silence, hum, a steady tone.
+    static let steady = 0.02
     public struct Match: Sendable { public let offsetSeconds: Double, confidence: Double }
 
     /// Streams mono samples into 5 ms energy bins without keeping the audio in memory.
     public struct EnvelopeBuilder: Sendable {
-        private var energy: [Float] = [], sum = 0.0, inBin = 0, count = 0, last: Float = 0
+        private var energy: [Float] = [], sum = 0.0, inBin = 0, count = 0, last: Float = 0, seams = [0]
         private let perBin: Double
         private var next: Double
         public init(sampleRate: Double) { perBin = sampleRate / Double(envelopeRate); next = perBin }
@@ -28,14 +30,18 @@ public enum AudioAlign {
             next += perBin
         }
 
+        /// Here another file begins. What the decoder does in its first moments is not something anybody heard.
+        public mutating func seam() { seams.append(energy.count) }
+
         /// Rectified energy rise, normalised to zero mean and unit variance.
         public func finish() -> [Float] {
             guard energy.count > 1 else { return [] }
             var rise = [Float](repeating: 0, count: energy.count)
             for i in 1..<energy.count { rise[i] = max(0, energy[i] - energy[i - 1]) }
+            for s in seams { for i in max(0, s - 2)..<max(0, s - 2, min(rise.count, s + 14)) { rise[i] = 0 } }
             let mean = rise.reduce(0) { $0 + Double($1) } / Double(rise.count)
             let sd = (rise.reduce(0) { $0 + (Double($1) - mean) * (Double($1) - mean) } / Double(rise.count)).squareRoot()
-            return rise.map { sd < 1e-9 ? 0 : Float((Double($0) - mean) / sd) }
+            return rise.map { sd < steady ? 0 : Float((Double($0) - mean) / sd) }
         }
     }
 
@@ -45,8 +51,9 @@ public enum AudioAlign {
         return b.finish()
     }
 
-    /// Offset of `clip` within `master`; confidence is peak height over the correlation's spread.
-    public static func find(master: [Float], clip: [Float]) -> Match? {
+    /// Offset of `clip` within `master`; confidence is peak height over the correlation's spread. With a clock-based guess (`near`,
+    /// good to `within` seconds) only that stretch is searched, so a loop that repeats cannot be taken for its neighbour.
+    public static func find(master: [Float], clip: [Float], near: Double? = nil, within: Double = 1) -> Match? {
         guard master.count >= envelopeRate, clip.count >= envelopeRate * 3 else { return nil }
         var n = 1
         while n < master.count + clip.count { n <<= 1 }
@@ -69,8 +76,9 @@ public enum AudioAlign {
             let v = cr[i] / Double(n)
             sum += v
             square += v * v
-            if v > peak { peak = v; best = i }
+            if v > peak, near == nil || abs(Double(i > master.count ? i - n : i) / Double(envelopeRate) - near!) <= within { peak = v; best = i }
         }
+        guard peak.isFinite else { return nil }
         let mean = sum / Double(n), spread = max(1e-12, square / Double(n) - mean * mean).squareRoot()
         let lag = best > master.count ? best - n : best
         return Match(offsetSeconds: Double(lag) / Double(envelopeRate), confidence: (peak - mean) / spread)

@@ -9,38 +9,60 @@ namespace DenCam.Core;
 public static class AudioAlign
 {
     public const int EnvelopeRate = 200;
+    /// <summary>A sound that changes less than this from one moment to the next has nothing to compare: silence, hum, a steady tone.</summary>
+    const double Steady = 0.02;
     public sealed record Match(double OffsetSeconds, double Confidence);
 
-    /// <summary>Rectified, log-compressed energy rise per 5 ms, normalised to zero mean and unit variance.</summary>
-    public static float[] Envelope(IEnumerable<float> mono, int sampleRate)
+    /// <summary>Streams mono samples into 5 ms energy bins without keeping the audio in memory.</summary>
+    public sealed class Builder(double sampleRate)
     {
-        List<float> energy = [];
-        double sum = 0, edge = 0;
-        int inBin = 0, bin = 0;
-        double perBin = (double)sampleRate / EnvelopeRate, next = perBin;
-        float last = 0;
-        foreach (var s in mono)
+        readonly List<float> energy = [];
+        readonly double perBin = sampleRate / EnvelopeRate;
+        double sum, next = sampleRate / EnvelopeRate;
+        int inBin;
+        long count;
+        float last;
+        readonly List<int> seams = [0];
+
+        /// <summary>Here another file begins. What the decoder does in its first moments is not something anybody heard.</summary>
+        public void Seam() => seams.Add(energy.Count);
+
+        public void Add(float s)
         {
-            edge = s - 0.95 * last; // light pre-emphasis: phones and PA differ most in the lows
+            var edge = s - 0.95 * last; // light pre-emphasis: phones and PA differ most in the lows
             last = s;
             sum += edge * edge;
             inBin++;
-            if (++bin < next) continue;
+            if (++count < next) return;
             energy.Add((float)Math.Log(1e-7 + sum / inBin));
             (sum, inBin) = (0, 0);
             next += perBin;
         }
-        var rise = new float[energy.Count];
-        for (var i = 1; i < rise.Length; i++) rise[i] = Math.Max(0, energy[i] - energy[i - 1]);
-        if (rise.Length == 0) return rise;
-        var mean = rise.Average();
-        var sd = Math.Sqrt(rise.Average(v => (v - mean) * (v - mean)));
-        for (var i = 0; i < rise.Length; i++) rise[i] = sd < 1e-9 ? 0 : (float)((rise[i] - mean) / sd);
-        return rise;
+
+        /// <summary>Rectified energy rise, normalised to zero mean and unit variance.</summary>
+        public float[] Finish()
+        {
+            if (energy.Count < 2) return [];
+            var rise = new float[energy.Count];
+            for (var i = 1; i < rise.Length; i++) rise[i] = Math.Max(0, energy[i] - energy[i - 1]);
+            foreach (var s in seams) for (var i = Math.Max(0, s - 2); i < Math.Min(rise.Length, s + 14); i++) rise[i] = 0;
+            var mean = rise.Average(v => (double)v);
+            var sd = Math.Sqrt(rise.Average(v => (v - mean) * (v - mean)));
+            for (var i = 0; i < rise.Length; i++) rise[i] = sd < Steady ? 0 : (float)((rise[i] - mean) / sd);
+            return rise;
+        }
     }
 
-    /// <summary>Offset of <paramref name="clip"/> within <paramref name="master"/>; confidence is peak height over the correlation's spread.</summary>
-    public static Match? Find(float[] master, float[] clip)
+    public static float[] Envelope(IEnumerable<float> mono, int sampleRate)
+    {
+        var b = new Builder(sampleRate);
+        foreach (var s in mono) b.Add(s);
+        return b.Finish();
+    }
+
+    /// <summary>Offset of <paramref name="clip"/> within <paramref name="master"/>; confidence is peak height over the correlation's spread.
+    /// With a clock-based guess (<paramref name="near"/>, good to <paramref name="within"/> seconds) only that stretch is searched, so a loop that repeats cannot be taken for its neighbour.</summary>
+    public static Match? Find(float[] master, float[] clip, double? near = null, double within = 1)
     {
         if (master.Length < EnvelopeRate || clip.Length < EnvelopeRate * 3) return null;
         var n = 1;
@@ -60,8 +82,9 @@ public static class AudioAlign
             var v = a[i].Real;
             sum += v;
             square += v * v;
-            if (v > peak) (peak, best) = (v, i);
+            if (v > peak && (near is not { } g || Math.Abs((double)(i > master.Length ? i - n : i) / EnvelopeRate - g) <= within)) (peak, best) = (v, i);
         }
+        if (peak == double.MinValue) return null;
         var spread = Math.Sqrt(Math.Max(1e-12, square / n - sum / n * (sum / n)));
         var lag = best > master.Length ? best - n : best;
         return new((double)lag / EnvelopeRate, (peak - sum / n) / spread);

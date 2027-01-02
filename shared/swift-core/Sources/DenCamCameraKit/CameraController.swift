@@ -71,6 +71,7 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
     @ObservationIgnored private var recorder: SegmentRecorder?
     @ObservationIgnored private var take: Take?
     @ObservationIgnored private var sourceOpen = false
+    @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var session: CameraSession?
     @ObservationIgnored private var interruption: Issue?
     /// Set while iOS has been asked for time to finish a file off screen.
@@ -239,9 +240,11 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
 
     @discardableResult private func doArm() async -> Bool {
         guard facts.cameraAllowed else { error = Issue("PERMISSION_CAMERA", "Camera permission is off"); publish(); return false }
-        if armed { if !sourceOpen { await openPipeline() }; evaluate(force: true); return true }
+        if armed { if !sourceOpen { await opening?.value }; if !sourceOpen { await openPipeline() }; evaluate(force: true); return true }
         guard visible else { return false }
         armed = true
+        // On the way first: a fast camera delivers pictures before it says that it is open, and "not armed" cannot become "ready" directly.
+        if state == .notArmed { move(.preview) }
         if error?.code != "PREVIOUS_INTERRUPTED" { error = nil }
         await openPipeline()
         return true
@@ -267,8 +270,16 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
 
     public var lens: Lens? { source.lenses.first { $0.id == settings.lensId } ?? source.lenses.first { !$0.front } ?? source.lenses.first }
 
+    /// One after the other. Two overlapping ones would take the camera away from each other.
     private func openPipeline() async {
-        guard !state.busy else { return }
+        let before = opening
+        let mine = Task { await before?.value; await openNow() }
+        opening = mine
+        await mine.value
+    }
+
+    private func openNow() async {
+        guard armed, !state.busy else { return }
         // Off screen iOS refuses the camera. It opens again when DenCam returns.
         guard visible else { closeSource(); if state == .ready { move(.preview) }; return publish() }
         reopenAt = 0
@@ -292,9 +303,12 @@ public struct Cue: Equatable, Sendable { public let at: Int64, sound: Bool; publ
         source.setHandlers(video: { b in r.video(b); previews.offer(b); codes.offer(b); latest.value = Mono.ms(CMSampleBufferGetPresentationTimeStamp(b)) }, audio: { r.audio($0) })
         do {
             try await source.open(lens, s.format, audio: s.audio && facts.microphoneAllowed, controls)
+            // Disarmed or left while the camera was starting: it must not stay on.
+            guard armed, visible else { closeSource(); return publish() }
             sourceOpen = true
         } catch {
             closeSource()
+            guard armed else { return publish() }
             reopenAt = Mono.now + 3000
             return pipelineError(error.localizedDescription)
         }

@@ -50,25 +50,38 @@ It is then renamed, never over an existing file. Only then does the phone get a 
 The destination is recognised by a marker file with a random ID, not by its path. If another drive appears under the same path, copying stops.
 
 ```
-<chosen folder>/DenCam/2026-12-28_1930_Perth-DJ-Hub_1a2b3c4d/
-  session.json                  cameras, offsets, gaps, alignment
-  cameras/01-Decks/000001.mp4 … camera-manifest.json
-  audio/dj-master.wav
+<chosen folder>/DenCam/2026-12-28 19.30 Perth DJ Hub/
+  Set 1 - Decks.mp4             one file per camera and set, ready to import
+  Set 1 - Audio.wav             the clean sound, cut to the same length
+  Set 2 - Decks.mp4 …
+  Edit files/                   timelines
+  Original files/
+    Set 1/session.json          cameras, offsets, gaps
+    Set 1/cameras/01-Decks/000001.mp4 … camera-manifest.json
+    Sound/                      the untouched recordings
 ```
 
 **During a recording** copying is on by default. Studio asks only for finished files, and the phone decides. It sends pieces of at most 512 KiB at a limited rate, and refuses while it is hot, low on battery, starting or stopping, or if a frame was dropped in the last minute.
 
 **A phone with little storage** (`direct`) records files of at most 15 seconds and deletes each one after its receipt. Its copies go first; when more than 30 seconds of footage wait on it, the other phones pause until it has caught up. Studio keeps the timing of deleted files, because its record is then the only one.
 
-**After the last copy** Studio looks for the DJ recording in the chosen folder. A file's end is the time it was last changed, its start follows from its length; the one that covers most of the session, and at least half, is taken. Then it lines up, cuts and exports into a new folder. Nothing is overwritten.
+## Events and finished files
+
+An event is one evening. Every start in it is the next set; **Pause** ends a set and leaves the event open, **Stop all** and **Finish** end both. On disk a set is a session like before, so nothing changes for the phones or the protocol.
+
+Once a set is verified, Studio works through it, never while something records: it compares what the phones heard, fixes the common start, joins each camera's files, and cuts the clean sound. Joining copies the encoded pictures and sound into a new MP4 without decoding them (`Joiner`), reads the result back from the drive and compares its hash and number of pictures. Every picture keeps its time; gaps stay gaps. Nothing is overwritten.
+
+## Audacity
+
+Studio talks to Audacity 3 through `mod-script-pipe`. Almost every command ends a running recording, so during a take Studio sends only the record command itself, every ten seconds, which Audacity ignores while it records. Studio remembers the clock time of the start and which clips existed before; afterwards it exports the new clips. If Audacity fails, that is an alert. The cameras never wait for it.
 
 ## Editors and OBS
 
-The export builds one timeline from `session.json` and the verified copies: angles as tracks or a multicam clip, the DJ recording, markers for the sync cue and for gaps. It writes FCPXML and Premiere XML into `exports/` and never touches the footage.
+The export builds one timeline from `session.json` and the verified copies: angles as tracks or a multicam clip, the clean sound, markers for the sync cue and for gaps. It writes FCPXML and Premiere XML into `Edit files/` and never touches the footage.
 
 Studio talks to OBS over its own WebSocket. Pictures for OBS are the previews, served on `127.0.0.1` with a random key in the address. Neither OBS nor the picture feed can delay or stop a recording.
 
-## Aligning with the DJ recording
+## Aligning by ear
 
 Both sounds are reduced to a loudness-change curve at 200 values per second. The first three minutes of a camera are compared with the whole master by cross-correlation.
 A weak match is rejected, not guessed. If the take is longer than ten minutes, the last file is matched too, which gives the clock drift. Original files are never changed.

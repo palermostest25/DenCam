@@ -23,6 +23,11 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public private(set) var cameras: [Camera] = []
     public private(set) var transfers: [String: Transfer] = [:]
     public private(set) var sessions: [String: SessionRecord] = [:]
+    public internal(set) var events: [String: EventRecord] = [:]
+    /// What is being made right now, in words. Nil when nothing is.
+    public internal(set) var making: String?
+    /// What Audacity does for the running set.
+    public internal(set) var sound = SoundState.off
     public private(set) var transfersPaused = false
     public private(set) var destinationStatus = DestinationStatus.notChosen
     public private(set) var destinationFree: Int64 = 0
@@ -40,6 +45,15 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     public internal(set) var finishing = false
     @ObservationIgnored var finisher: Task<Void, Never>?
     @ObservationIgnored var finishLog = ""
+    @ObservationIgnored public var reader: SoundReader?
+    @ObservationIgnored public var audacity = AudacityLink()
+    @ObservationIgnored var soundWork: Task<Void, Never>?
+    @ObservationIgnored var soundCheckedAt: Int64 = 0
+    /// Studio started the recording that runs in Audacity now.
+    @ObservationIgnored var soundOurs = false
+    /// Files that could not be made or read, so that they are not tried again every few seconds.
+    @ObservationIgnored var givenUp: Set<String> = []
+    @ObservationIgnored var soundTriedAt: Int64 = 0
     /// Told once when a session is complete on the drive: title and text.
     @ObservationIgnored public var finishedNotice: ((String, String) -> Void)?
     public var settings: StudioSettings { didSet { if settings != oldValue { save(settings, "settings.json") } } }
@@ -70,13 +84,18 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         for f in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where f.pathExtension == "json" {
             if let s = Storage.read(SessionRecord.self, f) { sessions[s.id] = s }
         }
+        for f in (try? FileManager.default.contentsOfDirectory(at: data.appendingPathComponent("events"), includingPropertiesForKeys: nil)) ?? [] where f.pathExtension == "json" {
+            if let e = Storage.read(EventRecord.self, f) { events[e.id] = e }
+        }
         for s in sessions.values { for c in s.cameras { reconcile(s.id, c.deviceId, c.clips) } }
     }
 
     public func startTicking() {
         #if os(macOS)
-        startFinishing()
+        if reader == nil { reader = MacSound() }
         #endif
+        resumeSound()
+        startFinishing()
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -95,11 +114,18 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     /// Cameras reconnect by themselves. Used on wake from sleep, when old sockets look alive but are not.
     public func dropConnections() { for c in cameras { c.control?.close() } }
 
-    public var activeSession: SessionRecord? { sessions.values.first { $0.active } }
+    /// Usually one. A camera that had to start again during a set has a second one.
+    public var activeSessions: [SessionRecord] { sessions.values.filter(\.active).sorted { ($0.started, $0.id) < ($1.started, $1.id) } }
+    public var activeSession: SessionRecord? { activeSessions.first }
+    /// Cameras that should be recording, each in its latest recording.
+    public var expected: [SessionCamera] { var seen: Set<String> = []; return activeSessions.reversed().flatMap(\.cameras).filter { $0.started && seen.insert($0.deviceId).inserted } }
     public var sessionList: [SessionRecord] { sessions.values.sorted { $0.started > $1.started } }
     public var transferList: [Transfer] { transfers.values.sorted { ($0.sessionId, $0.deviceId, $0.clip.seq) < ($1.sessionId, $1.deviceId, $1.clip.seq) } }
     public func camera(_ deviceId: String) -> Camera? { cameras.first { $0.deviceId == deviceId } }
     public var working: Bool { activeSession != nil || finishing || transfers.values.contains { $0.state == .active } }
+
+    /// The laptop must not fall asleep now. That includes a break, when the phones stay connected.
+    public var awake: Bool { working || paused != nil }
 
     static let clockFormat: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm:ss"; return f }()
     public func log(_ line: String) {
@@ -108,7 +134,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         LogFile.append(line, to: data.appendingPathComponent("studio.log"))
     }
 
-    private func save<T: Encodable>(_ v: T, _ name: String) {
+    func save<T: Encodable>(_ v: T, _ name: String) {
         do { try Storage.write(v, to: data.appendingPathComponent(name)) } catch { log("Could not save \(name): \(error.localizedDescription)") }
     }
 
@@ -241,7 +267,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         } catch { return dropped }
     }
 
-    private func each<T: Sendable>(_ group: [Camera], _ work: @escaping @MainActor (Camera) async -> T) async -> [(Camera, T)] {
+    func each<T: Sendable>(_ group: [Camera], _ work: @escaping @MainActor (Camera) async -> T) async -> [(Camera, T)] {
         let tasks = group.map { c in (c, Task { await work(c) }) }
         var out: [(Camera, T)] = []
         for (c, t) in tasks { out.append((c, await t.value)) }
@@ -254,20 +280,53 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
     }
 
     /// Starts every given camera at one common moment and records each real outcome. Never claims success for the group.
-    @discardableResult public func record(_ name: String, _ group: [Camera]) async -> SessionRecord {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines), sid: String
-        if let running = activeSession { sid = running.id } else {
-            var s = SessionRecord(id: UUID().uuidString.lowercased(), name: trimmed.isEmpty ? "Session" : trimmed, started: Date())
-            s.active = true
-            s.plannedMinutes = settings.plannedMinutes
-            sid = s.id
-            sessions[sid] = s
+    /// Without a running set this begins the next one, in the open evening or in a new one. During a set the camera joins it.
+    @discardableResult public func record(_ name: String, _ group: [Camera], title: String = "") async -> SessionRecord {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines), extra = FileNames.clean(title, "")
+        guard let main = activeSession else {
+            let s = open(openEvent ?? beginEvent(trimmed), title: extra.isEmpty ? nil : extra, of: nil)
+            soundStart(s.id)
+            return await start(s.id, group)
         }
-        let title = sessions[sid]!.name
+        // The phone closed the recording it stopped. Going on in the same set needs a new one, which shares everything else.
+        let again = group.filter { c in !c.busy && activeSessions.contains { $0.cameras.contains { $0.deviceId == c.deviceId && $0.started } } }
+        let fresh = group.filter { c in !again.contains { $0 === c } }
+        var result = main
+        if !fresh.isEmpty { result = await start(main.id, fresh) }
+        if !again.isEmpty {
+            for c in again { for s in activeSessions { update(s.id, camera: c.deviceId) { $0.stopRequested = true; $0.stopConfirmed = true } } }
+            let s = open(main.event.flatMap { events[$0] } ?? beginEvent(main.name), title: main.title, of: main)
+            let r = await start(s.id, again)
+            closeIfDone(main.id)
+            if fresh.isEmpty { result = r }
+        }
+        return result
+    }
+
+    private func open(_ e: EventRecord, title: String?, of main: SessionRecord?) -> SessionRecord {
+        var s = SessionRecord(id: UUID().uuidString.lowercased(), name: e.name, started: Date())
+        let n = main?.set ?? nextSet(e)
+        (s.active, s.plannedMinutes, s.event, s.set, s.title, s.startClock) = (true, settings.plannedMinutes, e.id, n, title, main.flatMap(setClock))
+        let base = "\(e.folder)/Original files/\(FileNames.clean(self.title(n, title)))", taken = Set(sessions.values.map { $0.folder.lowercased() })
+        s.folder = FileNames.free(base, "") { taken.contains($0.lowercased()) }
+        sessions[s.id] = s
+        return s
+    }
+
+    /// The common start of a set on Studio's clock. Unknown after the laptop restarted, unless a phone that still records knows it.
+    func setClock(_ s: SessionRecord) -> Double? {
+        if let c = s.startClock, let first = group(s)?.first ?? Optional(s), abs((Double(Clock.now) - c) / 1000 - Date().timeIntervalSince(first.started)) < 60 { return c }
+        return commonStart(s)
+    }
+
+    private func start(_ sid: String, _ group: [Camera]) async -> SessionRecord {
+        let s0 = sessions[sid]!, title = (s0.set ?? 1) > 1 || s0.title != nil ? "\(s0.name), \(self.title(s0.set ?? 1, s0.title))" : s0.name
         for c in group { ensure(sid, c) }
-        save(sessions[sid]!, "sessions/\(sid).json")
         let slowest = group.compactMap { $0.clock?.uncertainty }.max() ?? 0
-        let start = Clock.now + 1500 + Int64(min(1500, slowest * 4))
+        let start = Clock.now + 1500 + Int64(min(1500, slowest * 4)), known = s0.startClock != nil || s0.cameras.contains(where: \.started) || (self.group(s0)?.sessions.count ?? 1) > 1
+        let common = known ? setClock(s0) : Double(start)
+        if s0.startClock == nil, let common { update(sid) { $0.startClock = common } }
+        save(sessions[sid]!, "sessions/\(sid).json")
         _ = await each(group) { c in
             let clock = c.clock
             let at = clock.map { Int64(Double(start) + $0.offset) }
@@ -276,9 +335,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             self.update(sid, camera: c.deviceId) { e in
                 e.started = o.ok || e.started
                 e.startMessage = o.ok ? "" : o.message ?? o.code ?? "Did not start"
+                if o.ok { (e.stopRequested, e.stopConfirmed) = (false, false) }
                 if o.ok, let first = o.data["firstSampleMonoMs"].int, let clock {
                     offset = (Double(first) - clock.offset - Double(start)).rounded()
-                    e.startOffsetMs = offset
+                    e.startOffsetMs = common.map { (Double(first) - clock.offset - $0).rounded() }
                     e.clockUncertaintyMs = (clock.uncertainty * 10).rounded() / 10
                 }
             }
@@ -286,10 +346,14 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         }
         // No camera confirmed and none might still be running: there is no session to keep open.
         let s = sessions[sid]!
-        if s.cameras.allSatisfy({ !$0.started }), !s.cameras.contains(where: { e in camera(e.deviceId).map { $0.sessionId == sid && $0.busy || $0.link() == .offline } ?? false }) {
-            update(sid) { $0.active = false; $0.stopped = Date() }
-        }
+        if s.active, s.cameras.allSatisfy({ !$0.started }), !s.cameras.contains(where: { e in camera(e.deviceId).map { $0.sessionId == sid && $0.busy || $0.link() == .offline } ?? false }) { end(sid) }
         return sessions[sid]!
+    }
+
+    /// The only way a recording ends in the records. When it was the last of its set, the clean sound ends too.
+    private func end(_ sid: String) {
+        update(sid) { $0.active = false; $0.stopped = Date() }
+        if activeSession == nil { soundEnd(sid) }
     }
 
     private func ensure(_ sid: String, _ c: Camera) {
@@ -298,14 +362,30 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         sessions[sid] = s
     }
 
-    /// Stops the given cameras of the active session. An unreachable camera stays listed as unconfirmed and is stopped when it returns.
+    /// Stops the given cameras, or all. An unreachable camera stays listed as unconfirmed and is stopped when it returns.
+    /// The evening stays open, so this is also how a break begins. Returns what the phones said.
     @discardableResult public func stop(only: [Camera]? = nil) async -> SessionRecord? {
-        guard let s = activeSession else { return nil }
-        let targets = s.cameras.filter { e in (e.started || camera(e.deviceId)?.sessionId == s.id) && !e.stopConfirmed && (only?.contains { $0.deviceId == e.deviceId } ?? true) }.map(\.deviceId)
-        update(s.id) { r in for i in r.cameras.indices where targets.contains(r.cameras[i].deviceId) { r.cameras[i].stopRequested = true } }
-        _ = await each(targets.compactMap(camera)) { await self.stopOne(s.id, $0) }
-        closeIfDone(s.id)
-        return sessions[s.id]
+        let running = activeSessions
+        guard let main = running.first else { return nil }
+        var work: [(String, Camera)] = []
+        for s in running {
+            let targets = s.cameras.filter { e in (e.started || camera(e.deviceId)?.sessionId == s.id) && !e.stopConfirmed && (only?.contains { $0.deviceId == e.deviceId } ?? true) }.map(\.deviceId)
+            update(s.id) { r in for i in r.cameras.indices where targets.contains(r.cameras[i].deviceId) { r.cameras[i].stopRequested = true } }
+            work += targets.compactMap(camera).map { (s.id, $0) }
+        }
+        let tasks = work.map { sid, c in Task { await self.stopOne(sid, c) } }
+        for t in tasks { await t.value }
+        for s in running { closeIfDone(s.id) }
+        // What the operator has to know about: every camera that is unconfirmed or had a problem, wherever it was recorded.
+        var r = sessions[main.id]!
+        for s in running.dropFirst() { let now = sessions[s.id]!; r.active = r.active || now.active; r.cameras += now.cameras }
+        return r
+    }
+
+    /// Stops everything and ends the evening.
+    @discardableResult public func stopAll() async -> SessionRecord? {
+        if let e = activeSession?.event { update(event: e) { $0.closed = Date() } }
+        return await stop()
     }
 
     private func stopOne(_ sid: String, _ c: Camera) async {
@@ -335,7 +415,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             let offset = c.clock?.offset ?? 0
             return (await self.command(c, "SYNC_CUE", ["atMonoMs": JSON(Int64(Double(at) + offset)), "sound": JSON(sound)]), offset)
         }
-        if let s = activeSession, results.contains(where: { $0.1.0.ok }), let start = commonStart(s) { update(s.id) { $0.cues = ($0.cues ?? []) + [(Double(at) - start).rounded()] }; writeSessionFile(s.id) }
+        if let s = activeSession, results.contains(where: { $0.1.0.ok }), let start = setClock(s) { update(s.id) { $0.cues = ($0.cues ?? []) + [(Double(at) - start).rounded()] }; writeSessionFile(s.id) }
         let lines = results.map { c, r in
             r.0.ok ? "\(c.name): flashed" + (r.0.data["flashMonoMs"].double.map { String(format: " %+.0f ms from target", $0 - r.1 - Double(at)) } ?? "") : "\(c.name): \(r.0.message ?? r.0.code ?? "no answer")"
         }
@@ -388,13 +468,13 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
 
     private func closeIfDone(_ sid: String) {
         guard let s = sessions[sid], s.active, !s.cameras.contains(where: { $0.started && !$0.stopConfirmed }) else { return }
-        update(sid) { $0.active = false; $0.stopped = Date() }
+        end(sid)
         for t in transfers.values where t.state == .waiting { t.notBefore = 0 } // what gave way to the recorder can go now
         writeSessionFile(sid)
     }
 
     /// Lets the operator close a session whose missing camera will not return.
-    public func forceClose() { if let s = activeSession { update(s.id) { $0.active = false; $0.stopped = Date() } } }
+    public func forceClose() { for s in activeSessions { end(s.id) } }
 
     public func unpair(_ c: Camera) async {
         do { try pairing.remove(c.deviceId) } catch { log("Could not save cameras.json: \(error.localizedDescription)") }
@@ -563,6 +643,8 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
                 }
                 return try await verified(c, t, final, s, e)
             }
+            // The separate file was removed after it went into a finished one, and only the phone's receipt was lost.
+            if let p = t.path, p != final.path, joined(t), try await background({ Storage.exists(URL(fileURLWithPath: p)) }) { return try await verified(c, t, URL(fileURLWithPath: p), s, e) }
             let part = try await PartialFile(final: final, clip: clip)
             defer { Task { await part.close() } }
             t.received = await part.offset
@@ -605,6 +687,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         try await c.send(Frame(["type": "VERIFIED", "clipId": JSON(t.clip.clipId), "sha256": JSON(t.clip.sha256)]))
         _ = try? await c.receive(timeout: 5) // the phone closes once it has stored the receipt
     }
+
+    /// Whether this clip is part of a finished file that was read back and checked.
+    func joined(_ t: Transfer) -> Bool { sessions.values.contains { $0.made?.contains { $0.clips.contains(t.clip.clipId) } ?? false } }
+    func moved(_ t: Transfer, to path: String) { t.path = path; set(t, t.state, t.detail) }
 
     public func writeSessionFile(_ sid: String) {
         guard let s = sessions[sid] else { return }
@@ -689,6 +775,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         Task { await refreshDestination() }
         schedule(now)
         adjustPreviews(now)
+        watchSound(now)
         alerts.update(conditions(now), now: now)
     }
 
@@ -696,9 +783,10 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
         var list: [Condition] = []
         let session = activeSession
         let planned = session.map { Double($0.plannedMinutes) - Date().timeIntervalSince($0.started) / 60 } ?? Double(settings.plannedMinutes)
+        let entries = activeSessions.flatMap(\.cameras)
         for c in cameras {
             func add(_ key: String, _ s: Severity, _ m: String) { list.append(Condition("\(c.deviceId)/\(key)", c.name, s, m)) }
-            let entry = session?.cameras.first { $0.deviceId == c.deviceId }
+            let entry = entries.last { $0.deviceId == c.deviceId }
             let expected = entry.map { $0.started && !$0.stopRequested } ?? false, link = c.link(now), state = c.state ?? .null, health = c.health ?? .null
             if link == .offline {
                 if let entry, entry.stopRequested, !entry.stopConfirmed { add("stop", .critical, "Stop is not confirmed. Stop it on the phone, or bring it back into range.") }
@@ -765,6 +853,7 @@ func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async t
             list.append(Condition("transfer-slow", "Transfers", .warning, "Copying is slow, under 8 Mb/s. Move the phones closer to the router, or copy at home."))
         }
         list += hostConditions?() ?? []
+        list += soundConditions()
         if let serverProblem { list.append(Condition("server", "Studio", .critical, serverProblem)) }
         return list
     }

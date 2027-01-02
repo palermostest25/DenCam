@@ -1,4 +1,5 @@
 using DenCam.Core;
+using DenCam.Studio.Platform;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -10,7 +11,7 @@ public sealed partial class CamerasPage : Page, IRefresh
     readonly Dictionary<string, CameraTile> tiles = [];
     Inspector? inspector;
     bool busy;
-    string alertKey = "", networkText = "";
+    string alertKey = "", networkText = "", shownPlace = "";
     long networkAt;
 
     public CamerasPage()
@@ -37,30 +38,58 @@ public sealed partial class CamerasPage : Page, IRefresh
         inspector?.Refresh();
 
         var now = DenCam.Core.Studio.Now;
-        var session = Core.Sessions.Active;
+        Camera[] online = [.. cameras.Where(c => c.Link(now) == LinkState.Online)];
         var recording = cameras.Count(c => c.RecState == "RECORDING" && c.Link(now) != LinkState.Offline);
-        var ready = cameras.Count(c => c.RecState is "READY" or "COMPLETE" && c.Link(now) == LinkState.Online);
+        var ready = online.Count(c => c.RecState is "READY" or "COMPLETE");
+        Camera[] off = [.. online.Where(c => c.RecState is not ("READY" or "COMPLETE"))];
+        var session = Core.Sessions.Active;
+        var pause = session == null ? Core.Paused : null;
+        static void Show(UIElement e, bool on) => e.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        static void Write(TextBlock t, string? text) { t.Text = text ?? ""; Show(t, t.Text != ""); }
+        Write(EventName, session?.Name ?? pause?.Name);
+        Write(SetTitle, session != null && Core.GroupOf(session) is { } g ? Core.Title(g) : null);
+        Write(OnBreak, pause == null ? null : $"Break after {(Core.Sets(pause).LastOrDefault() is { } last ? Core.Title(last) : "")}");
+        Show(SetName, pause != null);
+        Show(SessionName, session == null && pause == null);
+        var word = Core.Settings.SetWord.Trim() is { Length: > 0 } w ? w.ToLowerInvariant() : "set";
+        if (pause != null) SetName.PlaceholderText = $"Name of {word} {Core.NextSet(pause)}, if you like";
         if (session != null)
         {
             // The longest duration a phone reports; Studio does not run a clock of its own.
-            var elapsed = cameras.Where(c => c.SessionId == session.Id).Select(c => c.State.Obj("recording").Int("elapsedMs") ?? 0).DefaultIfEmpty().Max();
-            Elapsed.Text = Ui.Clock(elapsed);
-            SessionName.Text = session.Name;
-            var expected = session.Cameras.Count(c => c.Started);
-            Readiness.Text = $"{recording} of {expected} cameras recording";
+            var running = Core.Sessions.AllActive.Select(s => s.Id).ToHashSet();
+            Write(Elapsed, Ui.Clock(cameras.Where(c => c.SessionId is { } id && running.Contains(id)).Select(c => c.State.Obj("recording").Int("elapsedMs") ?? 0).DefaultIfEmpty().Max()));
+            var expected = Core.Expected.Count;
+            Write(Readiness, $"{recording} of {expected} cameras recording");
             Readiness.Foreground = App.Brush(recording == expected ? "Ink" : "Rec");
         }
         else
         {
-            Elapsed.Text = "";
-            Readiness.Text = cameras.Count == 0 ? "" : $"{ready} of {cameras.Count} cameras ready";
+            Write(Elapsed, null);
+            Write(Readiness, cameras.Count == 0 || pause != null ? null : $"{ready} of {cameras.Count} cameras ready");
             Readiness.Foreground = App.Brush(ready == cameras.Count ? "Ok" : "Warn");
+            ToolTipService.SetToolTip(Readiness, off.Length == 0 ? null : "Record all turns on the cameras that are off, on every phone that shows DenCam.");
         }
-        SessionName.IsEnabled = session == null;
-        RecordButton.Content = session == null ? "Record all" : "Stop all";
-        RecordButton.IsEnabled = !busy && (session != null || ready > 0);
-        CheckButton.IsEnabled = !busy && session == null && cameras.Any(c => c.Connected);
-        DestinationButton.Content = Ui.DestinationText();
+        RecordButton.Content = session != null ? "Stop all" : pause != null ? $"Record {word} {Core.NextSet(pause)}" : "Record all";
+        RecordButton.IsEnabled = !busy && (session != null || (Core.Settings.ArmAutomatically ? online.Length : ready) > 0);
+        Show(CheckButton, session == null);
+        CheckButton.IsEnabled = !busy && cameras.Any(c => c.Connected);
+        Show(FinishButton, pause != null);
+        Show(PauseButton, session != null);
+        FinishButton.IsEnabled = PauseButton.IsEnabled = !busy;
+        var sound = Core.SoundText;
+        Write(SoundLine, sound?.Text);
+        ToolTipService.SetToolTip(SoundLine, sound?.Text);
+        if (sound is { } line) SoundLine.Foreground = App.Brush(line.Good ? "Ok" : "Warn");
+        var place = Ui.DestinationText();
+        if (place != shownPlace)
+        {
+            shownPlace = place;
+            // A long path is shortened; what follows it, the free space, always shows.
+            var cut = place.EndsWith(" free") ? place.LastIndexOf(", ") : place.Length;
+            (DestinationPath.Text, DestinationFree.Text) = (place[..cut], place[cut..]);
+            ToolTipService.SetToolTip(DestinationButton, place);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DestinationButton, place);
+        }
         if (now - networkAt > 5000)
         {
             networkAt = now;
@@ -79,7 +108,8 @@ public sealed partial class CamerasPage : Page, IRefresh
     {
         var alerts = Core.Alerts.Active.Where(a => !a.Acknowledged && a.Severity == Severity.Critical).Take(3).ToList();
         var pack = Core.PackUp;
-        var key = string.Join('|', alerts.Select(a => a.Key + a.Message)) + pack;
+        var pause = Core.Paused != null;
+        var key = string.Join('|', alerts.Select(a => a.Key + a.Message)) + pack + pause;
         if (key == alertKey) return;
         alertKey = key;
         AlertList.Items.Clear();
@@ -93,8 +123,15 @@ public sealed partial class CamerasPage : Page, IRefresh
         }
         if (pack is { } p)
         {
-            var bar = new InfoBar { IsOpen = true, Severity = p.Done ? InfoBarSeverity.Success : InfoBarSeverity.Warning, Title = p.Done ? "You can pack up" : "Do not pack up yet", Message = p.Text, Margin = new(0, 0, 0, 6), IsClosable = false };
+            var bar = new InfoBar { IsOpen = true, Severity = p.Done ? InfoBarSeverity.Success : InfoBarSeverity.Warning, Title = pause ? p.Done ? "Everything so far is safe" : "Break" : Core.FootageHere ? "You can pack up" : "Do not pack up yet", Message = p.Text, Margin = new(0, 0, 0, 6), IsClosable = false };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(bar, "PackUp");
+            if (Core.Events.FirstOrDefault(e => Core.Sets(e).Count > 0) is { } latest)
+            {
+                var show = new Button { Content = "Show files" };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(show, "ShowFiles");
+                show.Click += async (_, _) => await Ui.ShowFolder(latest.Folder);
+                bar.ActionButton = show;
+            }
             AlertList.Items.Add(bar);
         }
     }
@@ -103,7 +140,8 @@ public sealed partial class CamerasPage : Page, IRefresh
     {
         var width = Tiles.ActualWidth;
         if (width < 100 || Tiles.ItemsPanelRoot is not ItemsWrapGrid grid) return;
-        var columns = Math.Clamp((int)(width / 340), 1, tiles.Count switch { <= 1 => 1, <= 4 => 2, _ => 4 });
+        var wanted = Core.Settings.TileColumns;
+        var columns = wanted > 0 ? Math.Clamp(tiles.Count, 1, wanted) : Math.Clamp((int)(width / 340), 1, tiles.Count switch { <= 1 => 1, <= 4 => 2, _ => 4 });
         var cell = Math.Floor(width / columns) - 1;
         grid.ItemWidth = cell;
         // All cameras stay visible at once when the window allows it; otherwise the grid scrolls.
@@ -123,13 +161,13 @@ public sealed partial class CamerasPage : Page, IRefresh
 
     async void Check(object sender, RoutedEventArgs e)
     {
-        busy = true;
-        try
+        await Run(async () =>
         {
+            if (Core.Settings.ArmAutomatically) await Core.WakeAsync(Core.Cameras);
             var report = await Core.PreflightAsync(Core.Cameras);
-            await Ui.Tell(report.All(r => r.Outcome.Data.Bool("ready") == true) ? "All cameras are ready" : "Some cameras need attention", Describe(report));
-        }
-        finally { busy = false; }
+            (bool Ok, string Text)? sound = Core.Settings.SoundSource == "audacity" ? await Core.TestSoundAsync() : null;
+            await Ui.Tell(report.All(r => r.Outcome.Data.Bool("ready") == true) && sound?.Ok != false ? "Everything is ready" : "Something needs attention", Describe(report) + (sound is { } s ? "\n\nAudacity: " + s.Text : ""));
+        });
     }
 
     static string Describe(IEnumerable<(Camera Camera, Outcome Outcome)> report) => string.Join("\n\n", report.Select(r =>
@@ -171,46 +209,63 @@ public sealed partial class CamerasPage : Page, IRefresh
         try
         {
             var r = await Core.SyncCueAsync(sound);
-            await Ui.Tell("Sync cue", r + (Core.Sessions.Active == null ? "\n\nNothing was recording, so this was only a rehearsal." : "\n\nThe moment is marked in the editor files of this session."));
+            await Ui.Tell("Sync cue", r + (Core.Sessions.Active == null ? "\n\nNothing was recording, so this was only a rehearsal." : "\n\nThe moment is marked in the files for your editor."));
         }
         finally { busy = false; }
     }
 
-    void RecordOrStop(object sender, RoutedEventArgs e) => RecordOrStop();
-    public async void RecordOrStop()
+    async Task Run(Func<Task> work) { if (busy) return; busy = true; try { await work(); } finally { busy = false; } }
+
+    async void RecordOrStop(object sender, RoutedEventArgs e) => await Run(Core.Sessions.Active == null ? Record : Stop);
+    async void Pause(object sender, RoutedEventArgs e) => await Run(Pause);
+    async void Stop(object sender, RoutedEventArgs e) => await Run(Stop);
+    public async void Do(Shortcut s) => await Run(s switch { Shortcut.Record => Record, Shortcut.Pause => Pause, _ => Stop });
+
+    async Task Pause()
     {
-        if (busy) return;
-        busy = true;
-        try
+        if (Core.Settings.AskBeforePause && !await Ui.Confirm("Pause all cameras?", "Every camera finishes this set. The phones stay connected, and the next set goes into the same folder.", "Pause", "Keep recording")) return;
+        await Report(await Core.StopAsync());
+    }
+
+    async Task Stop()
+    {
+        if (Core.Sessions.Active == null)
         {
-            if (Core.Sessions.Active is { } active)
-            {
-                if (!await Ui.Confirm("Stop all cameras?", "Every connected camera finishes its last segment. What is not copied yet then goes to your drive.", "Stop all", "Keep recording")) return;
-                await Core.StopAsync();
-                if (active.Active)
-                {
-                    var missing = active.Cameras.Where(c => c.Started && !c.StopConfirmed).Select(c => c.Name);
-                    if (await Ui.Confirm("Stop is not confirmed", $"No confirmation from {string.Join(", ", missing)}. Stop it on the phone, or bring it back into range and Studio stops it by itself.", "Close session anyway", "Keep waiting")) Core.ForceClose();
-                }
-                else if (active.Cameras.Where(c => c.StopMessage != "").ToList() is { Count: > 0 } unclean)
-                    await Ui.Tell("Stopped, with problems", string.Join("\n", unclean.Select(c => $"{c.Name}: {c.StopMessage}")));
-                return;
-            }
-            Core.Settings.LastSessionName = SessionName.Text;
-            Core.SaveSettings();
-            var report = await Core.PreflightAsync(Core.Cameras);
-            var good = report.Where(r => r.Outcome.Data.Bool("ready") == true).Select(r => r.Camera).ToList();
-            if (good.Count == 0) { await Ui.Tell("No camera can record", Describe(report)); return; }
-            if (good.Count < report.Length && !await Ui.Confirm($"Record with {good.Count} of {report.Length} cameras?", Describe(report.Where(r => !good.Contains(r.Camera))), "Record anyway")) return;
-            var s = await Core.RecordAsync(SessionName.Text, good);
-            var failed = s.Cameras.Where(c => !c.Started).ToList();
-            if (failed.Count > 0)
-            {
-                var text = string.Join("\n", failed.Select(c => $"{c.Name}: {c.StartMessage}"));
-                if (!s.Active) await Ui.Tell("Nothing is recording", text);
-                else if (!await Ui.Confirm($"{failed.Count} camera{(failed.Count == 1 ? "" : "s")} did not start", text + "\n\nThe other cameras are recording.", "Continue without", "Stop all")) await Core.StopAsync();
-            }
+            if (Core.Paused is not { } e || !await Ui.Confirm($"Finish {e.Name}?", "No more sets are added. Studio then completes the folder and tells you when you can pack up.", "Finish", "Not yet")) return;
+            Core.FinishEvent();
+            return;
         }
-        finally { busy = false; }
+        if (!await Ui.Confirm("Stop all cameras?", "Every connected camera finishes its last segment, and the evening is over. What is not copied yet then goes to your drive.", "Stop all", "Keep recording")) return;
+        await Report(await Core.StopAllAsync());
+    }
+
+    static async Task Report(DenCam.Core.Studio.StopReport? r)
+    {
+        if (r == null) return;
+        if (r.Active)
+        {
+            var missing = string.Join(", ", r.Cameras.Where(c => c.Started && !c.StopConfirmed).Select(c => c.Name));
+            if (await Ui.Confirm("Stop is not confirmed", $"No confirmation from {missing}. Stop it on the phone, or bring it back into range and Studio stops it by itself.", "Close session anyway", "Keep waiting")) Core.ForceClose();
+        }
+        else if (r.Cameras.Where(c => c.StopMessage != "").ToList() is { Count: > 0 } unclean)
+            await Ui.Tell("Stopped, with problems", string.Join("\n", unclean.Select(c => $"{c.Name}: {c.StopMessage}")));
+    }
+
+    async Task Record()
+    {
+        var first = Core.Paused == null;
+        if (first) { Core.Settings.LastSessionName = SessionName.Text; Core.SaveSettings(); }
+        if (Core.Settings.ArmAutomatically) await Core.WakeAsync(Core.Cameras);
+        var report = await Core.PreflightAsync(Core.Cameras);
+        var good = report.Where(r => r.Outcome.Data.Bool("ready") == true).Select(r => r.Camera).ToList();
+        if (good.Count == 0) { await Ui.Tell("No camera can record", Describe(report)); return; }
+        if (good.Count < report.Length && !await Ui.Confirm($"Record with {good.Count} of {report.Length} cameras?", Describe(report.Where(r => !good.Contains(r.Camera))), "Record anyway")) return;
+        var s = await Core.RecordAsync(SessionName.Text, good, Core.Paused == null ? "" : SetName.Text);
+        if (s.Active) SetName.Text = "";
+        var failed = s.Cameras.Where(c => !c.Started).ToList();
+        if (failed.Count == 0) return;
+        var text = string.Join("\n", failed.Select(c => $"{c.Name}: {c.StartMessage}"));
+        if (!s.Active) await Ui.Tell("Nothing is recording", text);
+        else if (!await Ui.Confirm($"{failed.Count} camera{(failed.Count == 1 ? "" : "s")} did not start", text + "\n\nThe other cameras are recording.", "Continue without", "Stop all")) await Core.StopAsync();
     }
 }
